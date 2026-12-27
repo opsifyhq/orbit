@@ -26,7 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Section } from "@/components/ui/section";
 import { api } from "@/lib/api";
 import { copyText } from "@/lib/browser";
-import { queryKeys, unwrap, useApiTokens } from "@/lib/queries";
+import { queryKeys, unwrap, useApiTokens, useMe } from "@/lib/queries";
 import { formatDate, formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -36,6 +36,7 @@ import { errorMessage } from "@orbit/api-client";
  */
 export function ApiTokens({ canManage }: { canManage: boolean }) {
   const tokens = useApiTokens();
+  const me = useMe();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -162,14 +163,22 @@ export function ApiTokens({ canManage }: { canManage: boolean }) {
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="truncate text-sm font-medium">{token.name}</p>
-                    {token.revokedAt ? <Badge variant="secondary">Revoked</Badge> : null}
+                    {token.revokedAt ? (
+                      <Badge variant="secondary">Revoked</Badge>
+                    ) : token.expiresAt && Date.parse(token.expiresAt) <= Date.now() ? (
+                      <Badge variant="secondary">Expired</Badge>
+                    ) : null}
                   </div>
                   <p className="mt-0.5 flex flex-wrap items-baseline gap-x-4 gap-y-0.5 text-[13px] text-muted-foreground">
                     <span className="font-mono text-xs">{token.tokenPrefix}…</span>
+                    {/* Owners and Admins see everyone's tokens: say whose one is. */}
+                    {me.data && token.userId !== me.data.user.id ? <span>Acts as {token.userEmail}</span> : null}
                     <span>
                       {token.scopes.length
                         ? `${token.scopes.length} ${token.scopes.length === 1 ? "scope" : "scopes"}`
-                        : "Inherits your role"}
+                        : me.data && token.userId !== me.data.user.id
+                          ? "Inherits that person's role"
+                          : "Inherits your role"}
                     </span>
                     {/* Created and last used tell apart tokens that share a name and prefix. */}
                     <span title={formatDateTime(token.createdAt)}>Created {formatDate(token.createdAt)}</span>

@@ -2,7 +2,6 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
 import { KeyRound, Plus } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
@@ -30,10 +29,10 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { ResourceAccess } from "@/components/ui/resource-access";
 import { Status } from "@/components/ui/status";
+import { VISIBILITY_LABELS } from "@/lib/access";
 import { ENV_STATUS, brokenVariables, envState, variableSummary, type EnvState } from "@/lib/env-mapping-meta";
 import { useEnvMappingUsage } from "@/lib/env-mappings";
-import { useConnections, useEnvMappings } from "@/lib/queries";
-import { listAccessTeams } from "@/lib/access-teams";
+import { useAccessTeams, useConnections, useEnvMappings } from "@/lib/queries";
 import { relativeTime } from "@/lib/utils";
 
 type Filter = "all" | EnvState;
@@ -55,7 +54,7 @@ export default function EnvironmentsPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [teamFilter, setTeamFilter] = useState("all");
   const [visibilityFilter, setVisibilityFilter] = useState("all");
-  const accessTeams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
+  const accessTeams = useAccessTeams();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
 
@@ -99,6 +98,7 @@ export default function EnvironmentsPage() {
       return terms.every((term) => haystack.includes(term));
     });
   }, [rows, filter, search, connectionById, teamFilter, visibilityFilter]);
+  const accessFiltered = teamFilter !== "all" || visibilityFilter !== "all";
   // Only what is on screen: a selection made under another filter must not change unseen.
   const selectedIds = visible.map(({ mapping }) => mapping.id).filter((id) => selected.has(id));
 
@@ -141,9 +141,9 @@ export default function EnvironmentsPage() {
           </Select>
           <Select aria-label="Filter by visibility" value={visibilityFilter} onChange={(event) => setVisibilityFilter(event.target.value)} className="w-auto min-w-40">
             <option value="all">All access</option>
-            <option value="private">Private</option>
-            <option value="team">Team</option>
-            <option value="org">Organization</option>
+            {Object.entries(VISIBILITY_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
           </Select>
           {canManage.allowed ? (
             <SelectAllButton
@@ -250,25 +250,33 @@ export default function EnvironmentsPage() {
         <EmptyState
           icon={<KeyRound />}
           title={
-            search
-              ? `No variable sets match “${search}”`
-              : all.length === 0
-                ? "No variable sets yet"
+            all.length === 0
+              ? "No variable sets yet"
+              : search || accessFiltered
+                ? "No variable sets match these filters"
                 : `No variable sets that are “${FILTER_LABEL[filter].toLowerCase()}”`
           }
           description={
-            search
-              ? "Try a shorter term, or clear the filter to see every variable set."
-              : all.length === 0
-                ? canManage.allowed || canManage.loading
-                  ? "A variable set groups variables under one name, for example GITLAB_TOKEN taken from your GitLab connection. Create one, then attach it to a worker setup."
-                  : "A variable set groups variables under one name, for example GITLAB_TOKEN taken from a GitLab connection, for a worker setup to use."
+            all.length === 0
+              ? canManage.allowed || canManage.loading
+                ? "A variable set groups variables under one name, for example GITLAB_TOKEN taken from your GitLab connection. Create one, then attach it to a worker setup."
+                : "A variable set groups variables under one name, for example GITLAB_TOKEN taken from a GitLab connection, for a worker setup to use."
+              : search || accessFiltered
+                ? "Clear the filters to see every variable set."
                 : "Variable sets with another status are one tap away in the filter."
           }
           action={
-            search ? (
-              <Button variant="outline" onClick={() => setSearch("")}>
-                Clear filter
+            all.length > 0 && (search || accessFiltered) ? (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setSearch("");
+                  setFilter("all");
+                  setTeamFilter("all");
+                  setVisibilityFilter("all");
+                }}
+              >
+                Clear filters
               </Button>
             ) : all.length === 0 ? (
               canManage.allowed ? (

@@ -13,7 +13,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use axum::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -27,19 +27,27 @@ use crate::extract::ApiJson;
 use crate::handlers::teams::CreateTeamRunRequest;
 use crate::state::AppState;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct A2aPublishRequest {
     pub enabled: bool,
 }
 
-#[utoipa::path(post, path = "/api/v1/agents/{agent_id}/a2a", tag = "a2a", responses((status = 200)))]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct A2aPublication {
+    pub enabled: bool,
+    /// Where other systems read what the agent or team offers.
+    pub card_url: String,
+}
+
+#[utoipa::path(post, path = "/api/v1/agents/{agent_id}/a2a", tag = "a2a", request_body = A2aPublishRequest, responses((status = 200, body = A2aPublication)))]
 pub async fn publish_agent(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(agent_id): Path<Uuid>,
     ApiJson(body): ApiJson<A2aPublishRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<A2aPublication>, ApiError> {
     auth.require(Permission::AgentsWrite)?;
     let agent = state.store.get_agent(auth.org_id, agent_id).await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
@@ -66,19 +74,19 @@ pub async fn publish_agent(
         json!({ "enabled": body.enabled }),
     )
     .await;
-    Ok(Json(json!({
-        "enabled": agent.a2a_enabled,
-        "cardUrl": agent_card_url(&state, "agents", agent.id),
-    })))
+    Ok(Json(A2aPublication {
+        enabled: agent.a2a_enabled,
+        card_url: agent_card_url(&state, "agents", agent.id),
+    }))
 }
 
-#[utoipa::path(post, path = "/api/v1/agent-teams/{team_id}/a2a", tag = "a2a", responses((status = 200)))]
+#[utoipa::path(post, path = "/api/v1/agent-teams/{team_id}/a2a", tag = "a2a", request_body = A2aPublishRequest, responses((status = 200, body = A2aPublication)))]
 pub async fn publish_team(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(team_id): Path<Uuid>,
     ApiJson(body): ApiJson<A2aPublishRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<A2aPublication>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let team = state.store.get_agent_team(auth.org_id, team_id).await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
@@ -105,10 +113,10 @@ pub async fn publish_team(
         json!({ "enabled": body.enabled }),
     )
     .await;
-    Ok(Json(json!({
-        "enabled": team.a2a_enabled,
-        "cardUrl": agent_card_url(&state, "teams", team.id),
-    })))
+    Ok(Json(A2aPublication {
+        enabled: team.a2a_enabled,
+        card_url: agent_card_url(&state, "teams", team.id),
+    }))
 }
 
 #[utoipa::path(get, path = "/a2a/agents/{agent_id}/.well-known/agent-card.json", tag = "a2a", responses((status = 200)))]
@@ -388,8 +396,27 @@ fn stream_task(
 ) -> Response {
     let stream = async_stream::stream! {
         let mut seen: Option<Task> = None;
+        let mut status = None;
+        let mut checked = tokio::time::Instant::now();
         loop {
-            match task(&state, &auth, &kind, &task_id).await {
+            // The task's text comes with a new status, so only that is read each turn.
+            // Now and then the whole lookup runs again: it ends the stream of somebody
+            // who lost access.
+            let now = run_status(&state, &auth, &task_id).await;
+            if seen.is_some()
+                && now.as_ref().is_ok_and(|now| Some(now) == status.as_ref())
+                && checked.elapsed() < state.access_recheck
+            {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            status = now.ok();
+            checked = tokio::time::Instant::now();
+            let read = match crate::access::require_sign_in(&state, &auth).await {
+                Ok(()) => task(&state, &auth, &kind, &task_id).await,
+                Err(error) => Err(error),
+            };
+            match read {
                 Ok(task) => {
                     for result in task.events_after(seen.as_ref(), version) {
                         yield Ok::<_, std::convert::Infallible>(
@@ -622,6 +649,24 @@ async fn cancel(
         .await?;
     }
     Ok(())
+}
+
+/// Only the status of the run a task id names, in the caller's organization.
+async fn run_status(
+    state: &AppState,
+    auth: &AuthContext,
+    task_id: &str,
+) -> Result<String, ApiError> {
+    let (kind, _, run_id) = parse_task_id(task_id)?;
+    Ok(if kind == "agent" {
+        let status = state
+            .store
+            .execution_status(Some(auth.org_id), run_id)
+            .await?;
+        format!("{status:?}")
+    } else {
+        state.store.team_run_status(auth.org_id, run_id).await?
+    })
 }
 
 async fn task(
@@ -905,6 +950,12 @@ impl Task {
         }
     }
 
+    /// The run this task is, the last part of its id. A run has one result, so it names
+    /// that too.
+    fn run_id(&self) -> &str {
+        self.id.rsplit(':').next().unwrap_or(&self.id)
+    }
+
     fn text_part(&self, version: Version) -> Value {
         match version {
             Version::V03 => json!({ "kind": "text", "text": self.text }),
@@ -915,16 +966,18 @@ impl Task {
     fn status(&self, version: Version) -> Value {
         let mut status = json!({ "state": self.state.name(version) });
         if !self.text.is_empty() {
+            // The same at every read, so a client that keeps messages by id keeps one.
+            let message_id = format!("{}-{}", self.run_id(), self.state.name(Version::V03));
             status["message"] = match version {
                 Version::V03 => json!({
                     "kind": "message",
                     "role": "agent",
-                    "messageId": Uuid::now_v7(),
+                    "messageId": message_id,
                     "parts": [self.text_part(version)]
                 }),
                 Version::V10 => json!({
                     "role": "ROLE_AGENT",
-                    "messageId": Uuid::now_v7(),
+                    "messageId": message_id,
                     "parts": [self.text_part(version)]
                 }),
             };
@@ -936,7 +989,7 @@ impl Task {
     fn artifact(&self, version: Version) -> Option<Value> {
         (self.state == TaskState::Completed && !self.text.is_empty()).then(|| {
             json!({
-                "artifactId": Uuid::now_v7(),
+                "artifactId": self.run_id(),
                 "name": "result",
                 "parts": [self.text_part(version)]
             })

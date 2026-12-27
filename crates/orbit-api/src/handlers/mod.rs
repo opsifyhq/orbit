@@ -93,18 +93,23 @@ pub(crate) use partial_body;
 pub(crate) const MAX_IDEMPOTENCY_KEY_BYTES: usize = 200;
 
 /// The key a client gave its request: the `Idempotency-Key` header, else the body's field.
-/// A key that is too long is refused. Dropped silently, it would let a retry start a
+/// A key that is too long or cannot be read is refused. Dropped silently, it would let a retry start a
 /// second run.
 pub(crate) fn idempotency_key(
     headers: &axum::http::HeaderMap,
     body: Option<String>,
 ) -> Result<Option<String>, ApiError> {
-    let key = headers
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
-        .or(body)
-        .filter(|key| !key.trim().is_empty());
+    let header = match headers.get("idempotency-key") {
+        Some(value) => Some(value.to_str().map(str::to_string).map_err(|_| {
+            ApiError::validation(vec![orbit_domain::ValidationIssue::new(
+                "idempotencyKey",
+                "the Idempotency-Key header must be plain ASCII text",
+            )])
+        })?),
+        None => None,
+    };
+    let given = |key: &String| !key.trim().is_empty();
+    let key = header.filter(given).or(body.filter(given));
     if key
         .as_ref()
         .is_some_and(|key| key.len() > MAX_IDEMPOTENCY_KEY_BYTES)
@@ -268,7 +273,12 @@ pub(crate) async fn load_agent_detail(
     let spec = parse_spec(&version)?;
     let triggers = state
         .store
-        .list_triggers(auth.org_id, Some(agent.id), Some(&access.store_access()))
+        .list_triggers(
+            auth.org_id,
+            Some(agent.id),
+            None,
+            Some(&access.store_access()),
+        )
         .await?;
     let triggers = triggers::trigger_views(state, auth.org_id, &access, triggers).await?;
     let mut executions = Vec::new();
@@ -300,4 +310,23 @@ pub(crate) async fn load_agent_detail(
         created_at: agent.created_at,
         updated_at: agent.updated_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_key_is_refused_and_a_blank_one_does_not_hide_the_body() {
+        let given = |value: &[u8], body: Option<&str>| {
+            let mut headers = axum::http::HeaderMap::new();
+            let value = axum::http::HeaderValue::from_bytes(value).unwrap();
+            headers.insert("idempotency-key", value);
+            idempotency_key(&headers, body.map(String::from))
+        };
+        assert!(given(b"caf\xe9", Some("body")).is_err());
+        assert_eq!(given(b" ", Some("body")).unwrap().as_deref(), Some("body"));
+        assert_eq!(given(b"one", Some("body")).unwrap().as_deref(), Some("one"));
+        assert_eq!(given(b" ", Some(" ")).unwrap(), None);
+    }
 }

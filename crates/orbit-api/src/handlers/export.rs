@@ -25,7 +25,7 @@ use orbit_domain::AgentDefinition;
 use orbit_security::{AuthContext, Permission};
 
 use crate::access::AccessScope;
-use crate::error::ApiError;
+use crate::error::{ApiError, Found};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Deserialize, utoipa::IntoParams)]
@@ -51,6 +51,20 @@ fn internal<E: std::fmt::Display>(error: E) -> ApiError {
 
 fn redacted(mut value: Value) -> Value {
     redact(&mut value);
+    value
+}
+
+/// [`redacted`], but `keep` goes out as written: text a person wrote, or names that only
+/// look like credential names.
+fn redacted_except(value: Value, keep: &[&str]) -> Value {
+    let kept: Vec<(&str, Value)> = keep
+        .iter()
+        .filter_map(|key| Some((*key, value.get(key)?.clone())))
+        .collect();
+    let mut value = redacted(value);
+    for (key, original) in kept {
+        value[key] = original;
+    }
     value
 }
 
@@ -84,6 +98,20 @@ impl Reference {
     }
 }
 
+/// Whether the caller may see a referenced resource. One that is gone is not seen.
+pub(crate) async fn visible(
+    state: &AppState,
+    org_id: Uuid,
+    access: &AccessScope,
+    resource: &str,
+    id: Uuid,
+) -> Result<bool, ApiError> {
+    let owner = state.store.resource_ownership(org_id, resource, id).await;
+    Ok(owner
+        .found()?
+        .is_some_and(|(user, team, visibility)| access.can_view(user, team, &visibility)))
+}
+
 /// Resolves referenced ids to names, within what the exporting user can view.
 struct Names<'a> {
     state: &'a AppState,
@@ -100,20 +128,6 @@ impl<'a> Names<'a> {
         }
     }
 
-    async fn visible(&self, resource: &str, id: Uuid) -> bool {
-        match self
-            .state
-            .store
-            .resource_ownership(self.org_id, resource, id)
-            .await
-        {
-            Ok((owner_user, owner_team, visibility)) => {
-                self.access.can_view(owner_user, owner_team, &visibility)
-            }
-            Err(_) => false,
-        }
-    }
-
     /// The reference for a resource that was looked up: `None` when it no longer exists.
     async fn reference(
         &self,
@@ -126,11 +140,13 @@ impl<'a> Names<'a> {
             Err(orbit_store::StoreError::NotFound(_)) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        Ok(Some(if self.visible(table, id).await {
-            Reference::Named(name)
-        } else {
-            Reference::Hidden(id)
-        }))
+        Ok(Some(
+            if visible(self.state, self.org_id, self.access, table, id).await? {
+                Reference::Named(name)
+            } else {
+                Reference::Hidden(id)
+            },
+        ))
     }
 
     /// `<connector>/<name>` for a connection id.
@@ -223,7 +239,8 @@ pub(crate) async fn build_document(
                     names.connection_field(binding).await?;
                 }
             }
-            let mut doc = PortableDocument::new(PortableKind::Agent, agent.name, redacted(spec));
+            let spec = redacted_except(spec, &["instructions"]);
+            let mut doc = PortableDocument::new(PortableKind::Agent, agent.name, spec);
             doc.metadata.description = agent.description;
             doc.metadata.labels = definition.metadata.labels;
             doc
@@ -306,7 +323,7 @@ pub(crate) async fn build_document(
                 })
                 .unwrap_or_default();
             let needs_credentials = !env.is_empty() || profile.auth_secret_name.is_some();
-            let mut spec = redacted(json!({
+            let spec = json!({
                 "harnessKind": profile.harness_kind,
                 "target": profile.target,
                 "executionDriver": profile.execution_driver,
@@ -322,7 +339,9 @@ pub(crate) async fn build_document(
                 "allowGlab": profile.allow_glab,
                 "allowGh": profile.allow_gh,
                 "nativeToolPermissions": profile.native_tool_permissions,
-            }));
+            });
+            // The keys are tool names, which may look like credential names.
+            let mut spec = redacted_except(spec, &["nativeToolPermissions"]);
             if !profile.tools.is_empty() {
                 spec["tools"] = json!(profile.tools);
             }
@@ -402,7 +421,7 @@ pub(crate) async fn build_document(
                 }
                 None => None,
             };
-            let mut spec = redacted(json!({
+            let spec = json!({
                 "mode": definition.mode,
                 "instructions": definition.instructions,
                 "repository": definition.repository,
@@ -422,7 +441,8 @@ pub(crate) async fn build_document(
                 // Elevations are installation-specific authorisations; an import re-authorises.
                 "autonomy": definition.autonomy.as_ref().map(orbit_domain::TeamAutonomy::snapshot),
                 "steps": steps,
-            }));
+            });
+            let mut spec = redacted_except(spec, &["instructions"]);
             if let Some(workflow) = workflow {
                 spec["workflow"] = workflow;
             }
@@ -435,6 +455,11 @@ pub(crate) async fn build_document(
             let agent_id = trigger
                 .agent_id
                 .ok_or_else(|| ApiError::conflict("team triggers are exported with their team"))?;
+            if trigger.managed {
+                return Err(ApiError::conflict(
+                    "this trigger is part of its agent's definition and is exported with the agent",
+                ));
+            }
             let agent = names
                 .agent(agent_id)
                 .await?
@@ -466,7 +491,7 @@ pub(crate) async fn build_document(
             let mut doc = PortableDocument::new(
                 PortableKind::ToolPolicy,
                 policy.name.clone(),
-                redacted(json!({
+                json!({
                     "agent": agent,
                     "priority": policy.priority,
                     "enabled": policy.enabled,
@@ -474,7 +499,7 @@ pub(crate) async fn build_document(
                     "matcher": policy.matcher,
                     "reason": policy.reason,
                     "impact": policy.impact,
-                })),
+                }),
             );
             if let Some(object) = doc.spec.as_object_mut() {
                 object.retain(|_, v| !v.is_null());
@@ -537,6 +562,9 @@ pub async fn export_resource(
         .await?;
     let access = AccessScope::load(&state, &auth).await?;
     access.require_view(&resource, owner_user, owner_team, &visibility)?;
+    if kind == PortableKind::Trigger {
+        super::triggers::require_target_view(&state, auth.org_id, &access, resource_id).await?;
+    }
 
     let format = query.format.as_deref().unwrap_or("json");
     let document = build_document(&state, auth.org_id, &access, kind, resource_id).await?;

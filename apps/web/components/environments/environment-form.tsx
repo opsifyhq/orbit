@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { ChevronLeft, Plus, X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 
 import {
   OrganizationVisibilityNote,
@@ -17,9 +17,9 @@ import {
 } from "@/components/resource-access-fields";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { useFormSection } from "@/components/ui/form-section";
 import {
   SectionCard,
   SectionPills,
@@ -31,6 +31,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import {
   draftIssues,
+  keepsValue,
+  lacksName,
   emptyRow,
   nameError,
   suggestName,
@@ -43,7 +45,6 @@ import type { EnvMappingEntry, EnvMappingRecord } from "@/lib/env-mappings";
 import { brandName, UNSEEN_CONNECTION } from "@/lib/presentation";
 import { useConnections } from "@/lib/queries";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
-import { cn } from "@/lib/utils";
 
 const SECTION_TITLES: Record<SectionId, string> = {
   details: "Details",
@@ -93,7 +94,7 @@ export function EnvironmentForm({
   const connections = useConnections();
   const [name, setName] = useState(mapping?.name ?? (copyOf ? `${copyOf.name} copy` : ""));
   const [description, setDescription] = useState(start?.description ?? "");
-  const [rows, setRows] = useState<VariableRow[]>(() => (start?.mappings.length ? toRows(start) : [emptyRow()]));
+  const [rows, setRows] = useState<VariableRow[]>(() => (start?.mappings.length ? toRows(start, !editing) : [emptyRow()]));
   const [accessDirty, setAccessDirty] = useState(false);
   useUnsavedChanges({ name, description, rows, accessDirty });
   const accessRef = useRef<ResourceAccessHandle>(null);
@@ -111,8 +112,7 @@ export function EnvironmentForm({
   const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
 
   // ------------------------------------------------------------------ sections
-  const [active, setActive] = useState<SectionId>(editing ? "variables" : "details");
-  const [focusRequest, setFocusRequest] = useState(0);
+  const { active, setActive, go } = useFormSection<SectionId>(editing ? "variables" : "details", (hash) => (isSectionId(hash) ? hash : null));
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the set.
   const access = useAccessControlAvailable();
@@ -121,26 +121,6 @@ export function EnvironmentForm({
   useEffect(() => {
     if (accessNote && active === "sharing") setActive(editing ? "variables" : "details");
   }, [accessNote, active, editing]);
-  useEffect(() => {
-    const sync = () => {
-      const fromHash = window.location.hash.replace(/^#/, "");
-      if (isSectionId(fromHash)) setActive(fromHash);
-    };
-    sync();
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
-    node?.scrollIntoView({ block: "start" });
-    node?.querySelector<HTMLElement>("input:not([type=hidden]):not(:disabled), textarea, select")?.focus({ preventScroll: true });
-  }, [focusRequest, active]);
-  function go(id: SectionId) {
-    setActive(id);
-    setFocusRequest((count) => count + 1);
-    window.history.replaceState(null, "", `#${id}`);
-  }
   useEffect(() => {
     if (!serverIssues.length) return;
     setShowIssues(true);
@@ -216,13 +196,14 @@ export function EnvironmentForm({
       </Callout>
     ) : null;
 
-  const section = (id: SectionId, description: string, children: ReactNode) => (
+  const section = (id: SectionId, description: string, children: ReactNode, keepMounted = false) => (
     <SectionCard
       id={id}
       active={active}
       title={SECTION_TITLES[id]}
       description={description}
       onGo={go}
+      keepMounted={keepMounted}
       {...sectionNeighbours(order, SECTION_TITLES, id)}
     >
       {sectionIssues(id)}
@@ -281,7 +262,7 @@ export function EnvironmentForm({
               <ul className="space-y-2">
                 {rows.map((row, index) => {
                   const trimmed = row.envVar.trim();
-                  const error = nameError(row, names);
+                  const error = nameError(row, names) ?? (showIssues && lacksName(row) ? "Name the variable, or remove this row" : undefined);
                   const chosen = connectionById.get(row.connectionId);
                   const missingSource =
                     showIssues &&
@@ -290,7 +271,7 @@ export function EnvironmentForm({
                       ? !row.connectionId
                       : row.source === "secret"
                         ? !row.secretKey.trim() && !row.secretRef
-                        : !row.value.trim() && !row.hasValue);
+                        : !row.value.trim() && !keepsValue(row));
                   return (
                     <li key={index} className="rounded-lg border bg-subtle/60 p-3">
                       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto]">
@@ -356,7 +337,9 @@ export function EnvironmentForm({
                                 type="password"
                                 autoComplete="off"
                                 value={row.value}
-                                placeholder={row.hasValue ? "Stored value — leave blank to keep" : "Value"}
+                                placeholder={
+                                  keepsValue(row) ? "Stored value — leave blank to keep" : row.storedName ? "Enter the value again" : "Value"
+                                }
                                 spellCheck={false}
                                 onChange={(event) => updateRow(index, { value: event.target.value })}
                               />
@@ -404,31 +387,19 @@ export function EnvironmentForm({
           )}
 
           {/* Kept mounted while hidden so its pending edits are still saved with the environment. */}
-          {access.available ? (
-          <div className={cn(active !== "sharing" && "hidden")}>
-            <Card id="section-sharing" className="scroll-mt-20" aria-labelledby="section-sharing-title">
-              <CardHeader>
-                <h2 id="section-sharing-title" className="text-[15px] font-semibold leading-6">
-                  {SECTION_TITLES.sharing}
-                </h2>
-                <p className="text-[13px] text-muted-foreground">Who can see this variable set and attach it to worker setups.</p>
-              </CardHeader>
-              <CardContent className="space-y-5">
+          {access.available
+            ? section(
+                "sharing",
+                "Who can see this variable set and attach it to worker setups.",
                 <ResourceAccessFields
                   ref={accessRef}
                   resource="env_mappings"
                   resourceId={mapping?.id}
                   onDirtyChange={setAccessDirty}
-                />
-                <div className="flex items-center justify-between gap-3 border-t pt-4">
-                  <Button type="button" variant="ghost" onClick={() => go("variables")}>
-                    <ChevronLeft /> {SECTION_TITLES.variables}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-          ) : null}
+                />,
+                true,
+              )
+            : null}
         </div>
       </div>
 

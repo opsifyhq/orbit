@@ -39,7 +39,8 @@ impl ProviderKind {
     }
 }
 
-/// Explicit endpoint feature flags. "OpenAI-compatible" is not a guarantee.
+/// Explicit endpoint feature flags. "OpenAI-compatible" is not a guarantee. They describe
+/// the endpoint; a run does not use them yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCompat {
@@ -90,6 +91,7 @@ pub struct OpenAiCompatibleConfig {
     pub secret_ref: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// Stored and returned. No harness gets them yet, so they do not change a run.
     #[serde(default)]
     pub request_params: serde_json::Value,
     #[serde(default)]
@@ -270,6 +272,41 @@ fn credential_param(value: &serde_json::Value) -> Option<String> {
     find(value, "")
 }
 
+fn check_output_limit(report: &mut ValidationReport, limit: Option<u32>) {
+    if limit == Some(0) {
+        report.push("maxOutputTokens", "must be >= 1");
+    }
+}
+
+/// `settings` are stored in plain text and returned by the API like the rest of the config.
+/// Settings that are stored already and unchanged pass, as a stored header does.
+fn check_settings(
+    report: &mut ValidationReport,
+    config: &serde_json::Value,
+    stored: Option<&serde_json::Value>,
+) {
+    let Some(settings) = config.get("settings") else {
+        return;
+    };
+    if stored.and_then(|stored| stored.get("settings")) == Some(settings) {
+        return;
+    }
+    if let Some(path) = credential_param(settings) {
+        report.push(
+            "settings",
+            format!(
+                "{} looks like a credential; settings are stored in plain text and returned by \
+                 the API, so remove it and set the provider's credential instead",
+                if path.is_empty() {
+                    "settings".into()
+                } else {
+                    path
+                }
+            ),
+        );
+    }
+}
+
 /// Validate a provider configuration document for the given kind.
 pub fn validate_provider_config(
     kind: ProviderKind,
@@ -297,6 +334,8 @@ pub fn validate_provider_config_update(
                             report.push("contextWindow", "must be >= 128");
                         }
                     }
+                    check_output_limit(&mut report, parsed.max_output_tokens);
+                    check_settings(&mut report, config, stored);
                     for (name, value) in &parsed.headers {
                         // The config is returned by the API and exported: a credential in
                         // a header would leak. The provider's own credential is sent only
@@ -343,6 +382,8 @@ pub fn validate_provider_config_update(
                     if parsed.context_window.is_some_and(|window| window < 128) {
                         report.push("contextWindow", "must be >= 128");
                     }
+                    check_output_limit(&mut report, parsed.max_output_tokens);
+                    check_settings(&mut report, config, stored);
                 }
                 Err(err) => report.push("config", format!("invalid Anthropic config: {err}")),
             }
@@ -355,6 +396,7 @@ pub fn validate_provider_config_update(
                             report.push("provider", "provider name must not be empty");
                         }
                     }
+                    check_settings(&mut report, config, stored);
                 }
                 Err(err) => report.push("config", format!("invalid harness-managed config: {err}")),
             }
@@ -790,6 +832,50 @@ mod tests {
                 let config = serde_json::json!({ "baseUrl": base_url, "model": "m" });
                 let report = validate_provider_config(kind, &config);
                 assert!(report.is_valid(), "{kind:?} {base_url}: {report:?}");
+            }
+        }
+    }
+
+    /// `settings` is stored in plain text and returned like `requestParams`; a value that is
+    /// already stored may stay, so an older provider can still be saved.
+    #[test]
+    fn refuses_credentials_in_settings_and_a_zero_output_limit() {
+        for (kind, config) in [
+            (
+                ProviderKind::HarnessManaged,
+                serde_json::json!({ "harness": "opencode", "provider": "acme" }),
+            ),
+            (
+                ProviderKind::OpenAiCompatible,
+                serde_json::json!({ "baseUrl": "https://gateway.example.com/v1", "model": "qwen" }),
+            ),
+            (
+                ProviderKind::Anthropic,
+                serde_json::json!({ "model": "claude" }),
+            ),
+        ] {
+            let mut held = config.clone();
+            held["settings"] = serde_json::json!({ "apiKey": "abc123" });
+            let report = validate_provider_config(kind, &held);
+            assert!(
+                report.issues.iter().any(|issue| issue.path == "settings"),
+                "{kind:?}: {report:?}"
+            );
+            assert!(!format!("{report:?}").contains("abc123"));
+            let report = validate_provider_config_update(kind, &held, Some(&held));
+            assert!(report.is_valid(), "{kind:?}: {report:?}");
+
+            if kind != ProviderKind::HarnessManaged {
+                let mut none = config.clone();
+                none["maxOutputTokens"] = serde_json::json!(0);
+                let report = validate_provider_config(kind, &none);
+                assert!(
+                    report
+                        .issues
+                        .iter()
+                        .any(|issue| issue.path == "maxOutputTokens"),
+                    "{kind:?}: {report:?}"
+                );
             }
         }
     }

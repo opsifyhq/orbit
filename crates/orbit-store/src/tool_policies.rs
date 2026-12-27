@@ -118,18 +118,15 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         let rows = match agent_id {
             Some(agent_id) => {
-                sqlx::query_as::<_, ToolPolicy>(
+                sqlx::query_as::<_, ToolPolicy>(sqlx::AssertSqlSafe(format!(
                     r#"
                     SELECT * FROM tool_policies
                     WHERE org_id = $1 AND (agent_id IS NULL OR agent_id = $2)
-                      AND ($3::bool OR owner_user_id = $4
-                           OR CASE WHEN $6::bool AND owner_team_id IS NOT NULL
-                                THEN owner_team_id = ANY($5)
-                                ELSE visibility = 'org'
-                                     OR (visibility = 'team' AND owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
+                      AND {visible}
                     ORDER BY priority ASC, name ASC
                     "#,
-                )
+                    visible = crate::access::visible("tool_policies", 3)
+                )))
                 .bind(org_id)
                 .bind(agent_id)
                 .bind(privileged)
@@ -140,18 +137,15 @@ impl Store {
                 .await?
             }
             None => {
-                sqlx::query_as::<_, ToolPolicy>(
+                sqlx::query_as::<_, ToolPolicy>(sqlx::AssertSqlSafe(format!(
                     r#"
                     SELECT * FROM tool_policies
                     WHERE org_id = $1 AND agent_id IS NULL
-                      AND ($2::bool OR owner_user_id = $3
-                           OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
-                                THEN owner_team_id = ANY($4)
-                                ELSE visibility = 'org'
-                                     OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+                      AND {visible}
                     ORDER BY priority ASC, name ASC
                     "#,
-                )
+                    visible = crate::access::visible("tool_policies", 2)
+                )))
                 .bind(org_id)
                 .bind(privileged)
                 .bind(user_id)

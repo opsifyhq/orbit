@@ -476,9 +476,14 @@ async function importBundle(dir, opts) {
     resolved.push({ name: image.name, reference: `${target}@${pushed}` });
     console.log(`pushed ${target}@${pushed}`);
   }
+  const values = siteValues(manifest, registry);
+  if (opts.dryRun) {
+    console.log(`\n${values}`);
+    return [];
+  }
   const valuesOut = opts.valuesOut ?? 'values-site-images.yaml';
-  writeFileSync(valuesOut, siteValues(manifest, registry));
-  if (!opts.dryRun) writeFileSync(`${valuesOut}.record.json`, `${JSON.stringify({ importedAt: new Date().toISOString(), registry, resolved }, null, 2)}\n`);
+  writeFileSync(valuesOut, values);
+  writeFileSync(`${valuesOut}.record.json`, `${JSON.stringify({ importedAt: new Date().toISOString(), registry, resolved }, null, 2)}\n`);
   console.log(`Wrote ${valuesOut}. Check it with: node scripts/offline-bundle.mjs verify ${dir} --registry ${registry} --values <profile values> --values ${valuesOut}`);
   return [];
 }

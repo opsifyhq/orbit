@@ -17,6 +17,12 @@ export function stopWorkerLaunch(launchId: string): Promise<WorkerLaunch> {
   });
 }
 
+/** Stop these launches of a setup, then launch the setup again. */
+export async function relaunchWorkers(launches: readonly WorkerLaunch[], profileId: string): Promise<WorkerLaunch> {
+  for (const launch of launches) await stopWorkerLaunch(launch.id);
+  return launchWorkerProfile(profileId);
+}
+
 /** Hide an ended launch from the launch history; it stays readable under Archived. */
 export function archiveWorkerLaunch(launchId: string): Promise<WorkerLaunch> {
   return request<WorkerLaunch>(`/api/v1/worker-launches/${launchId}/archive`, {

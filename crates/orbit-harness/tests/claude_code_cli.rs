@@ -312,8 +312,9 @@ async fn an_allowed_tool_runs_and_the_run_is_reported() {
     let seen_before = requests.len();
 
     // Resume: the earlier turn is part of the conversation, and the instructions are
-    // the ones given now.
-    let second = run_in(&model, Some(&broker.url), &root, &home, |request| {
+    // the ones given now. Each run has a workspace of its own.
+    let second_root = scratch("allowed-resumed");
+    let second = run_in(&model, Some(&broker.url), &second_root, &home, |request| {
         request.instructions.system = "ORBIT-INSTRUCTIONS-TWO".into();
         request.session.session_ref = Some(session.clone());
     })
@@ -334,6 +335,7 @@ async fn an_allowed_tool_runs_and_the_run_is_reported() {
         system.contains("ORBIT-INSTRUCTIONS-TWO") && !system.contains("ORBIT-INSTRUCTIONS-ONE"),
         "a resumed run must get the instructions of that run"
     );
+    let _ = std::fs::remove_dir_all(second_root);
     let _ = std::fs::remove_dir_all(home);
     let _ = std::fs::remove_dir_all(root);
 }

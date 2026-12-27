@@ -17,6 +17,7 @@ import { updateProvider, useProvider } from "@/lib/providers";
 import { queryKeys } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { RoleGate } from "@/components/role-gate";
+import { useEditStart } from "@/lib/use-edit-start";
 
 export default function EditProviderPage() {
   const params = useParams<{ id: string }>();
@@ -30,6 +31,7 @@ function EditProviderEditor({ providerId }: { providerId: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const provider = useProvider(providerId);
+  const startedFrom = useEditStart(provider.data?.updatedAt);
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
@@ -63,9 +65,10 @@ function EditProviderEditor({ providerId }: { providerId: string }) {
   async function handleSubmit(draft: ProviderDraft, commitAccess: CommitAccess) {
     setSubmitting(true);
     try {
-      await updateProvider(data, draft);
+      await updateProvider(data, draft, startedFrom.current);
       const accessSaved = await commitAccess();
       await queryClient.invalidateQueries({ queryKey: queryKeys.providers });
+      startedFrom.current = null;
       const outcome = resourceSaveOutcome({
         saved: "Provider saved",
         href: `/models/${providerId}`,
@@ -88,7 +91,7 @@ function EditProviderEditor({ providerId }: { providerId: string }) {
         title={`Edit ${data.name}`}
         description="Changes apply to every agent and agent team that uses this provider from their next run."
       />
-      <RoleGate permission="providers:write" action="edit model providers">
+      <RoleGate permission="providers:write" canManage={data.canManage} action="edit this model provider">
         <ProviderForm
           provider={data}
           submitLabel="Save changes"

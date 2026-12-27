@@ -1,9 +1,10 @@
 import { HARNESS_NAMES } from "./harness-names.ts";
 import { mergeProviderConfig } from "./provider-config.ts";
+import { trimUrl } from "./utils.ts";
 
 /**
  * Pure helpers for model providers: labels, the form draft and the config it renders,
- * and status. No runtime imports beyond `provider-config`, so `node --test` can load it.
+ * and status. Free of React, so `node --test` can load it.
  */
 
 export type ProviderKind = "openai_compatible" | "anthropic" | "harness_managed";
@@ -175,8 +176,6 @@ export function draftFrom(provider: ProviderLike): ProviderDraft {
     enabled: provider.enabled,
   };
 }
-
-const trimUrl = (value: string) => value.trim().replace(/\/$/, "");
 
 /**
  * The config a draft saves. On edit it is merged into the stored config, so fields the

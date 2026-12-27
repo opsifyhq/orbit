@@ -100,7 +100,8 @@ team:<team-id>:<team-run-id>
 `messageId` is used as ORBIT's idempotency key, so retrying the same A2A message returns the
 same task instead of creating duplicate work. An id longer than 153 bytes (154 for a team)
 is refused. For an agent, `contextId` resumes the latest
-recorded harness session for that agent and context. Team contexts are echoed but team steps
+recorded harness session for that agent and context, whoever started it: everybody who can
+use the agent shares its contexts, so choose an id that others do not use. Team contexts are echoed but team steps
 are not resumed across runs yet.
 
 Status mapping:
@@ -117,8 +118,7 @@ Status mapping:
 | any other status | `unknown` | `TASK_STATE_UNSPECIFIED` |
 
 The final execution or team-run output is returned as a text artifact. Push notifications
-and an outbound A2A client remain out of scope (the former is explicitly out of scope in
-#424).
+and an outbound A2A client are not included.
 
 ## Streaming
 
@@ -160,6 +160,3 @@ the task once and ends, `SubscribeToTask` is answered with JSON-RPC `-32004`.
   another resource's run, or a run that does not exist, is answered as not found.
 - Starting an execution/team run uses the same preflight, policy, approval and audit paths.
 - A2A never uses a system or nil user and does not bypass autonomy.
-
-See [#424](https://github.com/opsifyhq/orbit/issues/424) for the remaining LiteLLM
-interoperability work.

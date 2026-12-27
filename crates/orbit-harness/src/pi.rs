@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -8,8 +7,8 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::process::{
-    checked_flag_value, checked_session_ref, emit, flag_value_issue, truncate, truncate_json,
-    Ending, Next, SupervisedChild,
+    checked_flag_value, checked_session_ref, cli_version, emit, flag_value_issue, truncate,
+    truncate_json, truncate_start, Ending, Next, SupervisedChild,
 };
 use crate::process_env::child_environment;
 use crate::prompt::build_run_prompt;
@@ -182,7 +181,9 @@ impl PiSettings {
 }
 
 /// Create a temporary Pi agent directory with a platform OpenAI-compatible provider.
-/// The API key is referenced through the environment; no secret is written to disk.
+/// The API key and the header values, which can be keys too, are referenced through the
+/// environment; no secret is written to disk. `request_params` and `compat` of the endpoint
+/// are not passed on: Pi runs with its own defaults for them.
 fn write_platform_models(
     model: &orbit_contracts::ResolvedModel,
 ) -> std::io::Result<tempfile::TempDir> {
@@ -198,7 +199,7 @@ fn write_platform_models(
     let dir = tempfile::Builder::new()
         .prefix("orbit-pi-platform-")
         .tempdir()?;
-    let config = serde_json::json!({
+    let mut config = serde_json::json!({
         "$schema": "https://pi.dev/schemas/models.schema.json",
         "providers": {
             "orbit-platform": {
@@ -213,11 +214,25 @@ fn write_platform_models(
             }
         }
     });
+    if !endpoint.headers.is_empty() {
+        config["providers"]["orbit-platform"]["headers"] = endpoint
+            .headers
+            .keys()
+            .enumerate()
+            .map(|(index, name)| (name.clone(), Value::from(format!("${}", header_env(index)))))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
     std::fs::write(
         dir.path().join("models.json"),
         serde_json::to_string_pretty(&config)?,
     )?;
     Ok(dir)
+}
+
+/// The variable that holds the value of the provider's header number `index`.
+fn header_env(index: usize) -> String {
+    format!("ORBIT_PROVIDER_HEADER_{index}")
 }
 
 /// The one model Pi may use, with the provider's limits when ORBIT has them, so Pi needs no
@@ -338,36 +353,7 @@ impl PiHarnessAdapter {
     }
 
     pub async fn probe(&self, settings: &PiSettings) -> Result<String, HarnessError> {
-        let candidate = settings.binary();
-        let mut command = Command::new(candidate);
-        // A probe that times out is dropped; the CLI must not outlive it.
-        command
-            .arg("--version")
-            .kill_on_drop(true)
-            .env_clear()
-            .envs(child_environment(std::env::vars_os(), std::iter::empty()));
-        command.stdout(Stdio::piped());
-        command.stderr(Stdio::piped());
-        let output = tokio::time::timeout(Duration::from_secs(8), command.output())
-            .await
-            .map_err(|_| HarnessError::unavailable("pi --version timed out"))?
-            .map_err(|e| {
-                HarnessError::new(
-                    HarnessErrorKind::Unavailable,
-                    format!("pi binary '{candidate}' is not available: {e}"),
-                )
-            })?;
-        if !output.status.success() {
-            return Err(HarnessError::new(
-                HarnessErrorKind::Unavailable,
-                format!(
-                    "pi --version exited with {}: {}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ),
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        cli_version(settings.binary(), "pi", "").await
     }
 }
 
@@ -819,11 +805,8 @@ impl PiHarnessAdapter {
                     None => command.env_remove("OPENAI_API_KEY"),
                 };
                 command.env("OPENAI_BASE_URL", &endpoint.base_url);
-                for (key, value) in &endpoint.headers {
-                    command.env(
-                        format!("OPENAI_HEADER_{}", key.to_uppercase().replace('-', "_")),
-                        value,
-                    );
+                for (index, value) in endpoint.headers.values().enumerate() {
+                    command.env(header_env(index), value);
                 }
             }
         }
@@ -919,7 +902,7 @@ impl PiHarnessAdapter {
                         .code()
                         .map(|c| c.to_string())
                         .unwrap_or_else(|| "signal".into()),
-                    truncate(finished.stderr.trim(), 4_000)
+                    truncate_start(finished.stderr.trim(), 4_000)
                 )),
                 ExecutionStatus::Failed,
             ),

@@ -25,6 +25,7 @@ import { errorMessage } from "@orbit/api-client";
 import { agentSpecSchema, type AgentDefinition } from "@orbit/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { RoleGate } from "@/components/role-gate";
+import { useEditStart } from "@/lib/use-edit-start";
 
 export default function EditAgentPage() {
   const params = useParams<{ id: string }>();
@@ -43,6 +44,8 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
   // The version this edit started from. The agent keeps refreshing in the background,
   // so the latest known version is not it; the API refuses a save based on an older one.
   const startedFrom = useRef<number | null>(null);
+  // A changed name, description or label makes no version; the time shows it.
+  const startedAt = useEditStart(agent.data?.updatedAt);
   const review = useChangeReview();
   // A save the review policy turned into a proposal, waiting for its reason.
   const [proposal, setProposal] = useState<{ definition: AgentDefinition; commitAccess: CommitAccess } | null>(null);
@@ -103,6 +106,7 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
           body: {
             definition: toAgentDefinitionBody(definition),
             expectedVersion: startedFrom.current ?? undefined,
+            expectedUpdatedAt: startedAt.current ?? undefined,
           },
         }),
       );
@@ -110,7 +114,10 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       const accessSaved = await commitAccess();
       // This save is now the baseline; the refresh below must not look like someone else's.
       startedFrom.current = updated.currentVersion;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
       await queryClient.invalidateQueries({ queryKey: queryKeys.agent(agentId) });
+      startedAt.current = null;
       // Name, description and labels are saved in place; only a changed spec is a new version.
       const version = (updated as { currentVersion?: number }).currentVersion;
       const outcome = resourceSaveOutcome({
@@ -152,7 +159,7 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
         unwrap(
           await api.PATCH("/api/v1/agents/{agent_id}", {
             params: { path: { agent_id: agentId } },
-            body: { name, description, labels },
+            body: { name, description, labels, expectedUpdatedAt: startedAt.current ?? undefined },
           }),
         );
       }

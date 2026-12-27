@@ -343,7 +343,7 @@ pub async fn get_readiness(
                             "connection",
                             true,
                             format!(
-                                "The {name} connection '{}' is {}. Enable it under Connections.",
+                                "The {name} connection '{}' is {} and cannot be used.",
                                 connection.name, connection.status
                             ),
                         ));

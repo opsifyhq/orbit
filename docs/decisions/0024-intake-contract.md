@@ -93,6 +93,10 @@ contracts (ADR 0023).
 `0119`, `0120` and `0125`). Workers reach it through the worker API, below. No reader uses it yet
 and no page shows it.
 
+Note, 2026-12-26: the worker's Deployment observer is the first reader. The incidents it
+finds are shown under **Start work → Check namespace access → Review incident reports of
+watched Deployments**.
+
 - **One transaction that locks the source's row first.** A takeover, another reader and
   a delivery wait for it or come before it. The lease check, the records, the openings,
   the rejections, the gap, the delivery id and the checkpoint are stored together or not
@@ -159,6 +163,9 @@ It holds a source and hands over batches with five calls under `/api/v1/worker/i
   large: parsers stop at a depth, and one record must not make its batch unreadable.
 
 There is no call to register a source. That comes with the first reader (#745).
+
+Note, 2026-12-26: `POST /api/v1/responsibilities/{id}/observe-deployment` registers a source
+for one Deployment. It is the only call that registers a source.
 
 ## What an operator changes
 

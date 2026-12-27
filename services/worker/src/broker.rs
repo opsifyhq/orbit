@@ -89,7 +89,7 @@ struct BrokerState {
     harness_dir: std::path::PathBuf,
     autonomy: AutonomyLevel,
     approval_mode: ApprovalMode,
-    /// Connector bindings with tools, at most one per connector type (#307).
+    /// Connector bindings with tools. An alias tells several of one connector type apart.
     bindings: Vec<Binding>,
     tools: Vec<ToolSpec>,
     tool_policies: Vec<ToolPolicyRule>,
@@ -105,9 +105,12 @@ struct BrokerState {
     /// The attempt of a run held to a delivery binding (#697): its digest goes on
     /// GitLab proposals, and a write to another project is refused before review.
     attempt: Option<orbit_contracts::binding::AttemptRef>,
-    /// Actions a person rejected in this run (capability + arguments). The same
-    /// action is refused without asking again.
+    /// Actions a person rejected in this run ([`denial_key`]). The same action is refused
+    /// without asking again.
     rejected: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The code hosts (connector slugs) where a push or change request of this run ended
+    /// without a confirmation. The control plane takes no further one from the run.
+    unconfirmed: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Read by every connector call that is being carried out.
     in_flight: Arc<tokio::sync::RwLock<()>>,
     /// The outcome labels of the workflow step this execution is (#610). Not empty:
@@ -257,6 +260,23 @@ impl BrokerState {
         &self.bindings[tool.binding]
     }
 
+    /// Remember that a push or change request through this tool's binding ended without a
+    /// confirmation, whether the host refused it or nobody knows.
+    fn leave_unconfirmed(&self, tool: &ToolSpec) {
+        self.unconfirmed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.binding(tool).slug.clone());
+    }
+
+    /// Whether the run can make no further push or change request on this tool's code host.
+    fn writes_are_blocked(&self, tool: &ToolSpec) -> bool {
+        self.unconfirmed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&self.binding(tool).slug)
+    }
+
     /// The workspace directory, connection and repository a repo tool acts on. The
     /// repository is `None` for a single-repository workspace without a team manifest;
     /// `git::push` then uses the execution input or the connection default, as the clone
@@ -390,7 +410,7 @@ impl BrokerState {
             (ConnectorClient::Github(config), "pulls.create") if absent("base") => (
                 "base",
                 config
-                    .repo(&normalize_github_args(arguments))
+                    .repo(arguments)
                     .ok()
                     .map(|(owner, name)| format!("{owner}/{name}")),
             ),
@@ -1400,6 +1420,7 @@ async fn start_with_http(
         cancel: runtime.cancel,
         attempt: runtime.attempt,
         rejected: Default::default(),
+        unconfirmed: Default::default(),
         in_flight: Default::default(),
         helpers: crate::subagents::stricter_helpers(
             &execution.input,
@@ -1559,6 +1580,14 @@ async fn call_tool(
     // As announced: before the default target is filled in.
     let caller = state.announced_caller(&tool.name, &call.arguments);
     call.arguments = state.with_default_target(tool, &call.arguments).await;
+    // GitLab marks a draft in the title: the reviewer reads the title that is sent.
+    if state.binding(tool).slug == "gitlab"
+        && matches!(tool.capability.as_str(), "merge_requests.create" | DELIVER)
+    {
+        if let Ok(title) = gitlab::merge_request_title(&call.arguments) {
+            call.arguments["title"] = json!(title);
+        }
+    }
     let connection = &state.binding(tool).connection;
     let grants: Vec<GrantedCapability> = state
         .tools
@@ -1687,6 +1716,10 @@ async fn call_tool(
             }
         }
     }
+    // The control plane would refuse the write after a person has read and approved it.
+    if (records_write(tool) || tool.capability == DELIVER) && state.writes_are_blocked(tool) {
+        return tool_error(&state, tool, &call.arguments, None, WRITES_BLOCKED).await;
+    }
     let mut reviewed = None;
     if decision == PolicyDecision::RequireApproval {
         let proposal=match github_proposal::prepare(&state,tool,&call.arguments).await{
@@ -1748,6 +1781,7 @@ async fn call_tool(
             Ok(response) => response,
             Err(error) => {
                 tracing::error!(%error, tool = %tool.name, "tool call ended without a result");
+                state.leave_unconfirmed(tool);
                 let error = CallError::unknown("The tool call ended without a result.");
                 tool_error(&state, tool, &call.arguments, approval_id, error).await
             }
@@ -1780,6 +1814,9 @@ async fn call_tool(
         Ok(response) => response,
         Err(error) => {
             tracing::error!(%error, tool = %call.tool.name, "tool call ended without a result");
+            if records_write(&call.tool) {
+                state.leave_unconfirmed(&call.tool);
+            }
             let error = CallError::unknown("The tool call ended without a result.");
             tool_error(&state, &call.tool, &call.arguments, approval_id, error).await
         }
@@ -1829,47 +1866,37 @@ async fn reserve(
     } else {
         None
     };
-    let reserved = match &receipt {
-        Some(intent) => state
-            .client
-            .github_write(
-                state.execution.id,
-                &orbit_contracts::delivery::GithubWriteReceipt::Intent(intent.clone()),
-            )
-            .await
-            .is_ok(),
-        None => true,
+    let mut reserved = match &receipt {
+        Some(intent) => {
+            state
+                .client
+                .github_write(
+                    state.execution.id,
+                    &orbit_contracts::delivery::GithubWriteReceipt::Intent(intent.clone()),
+                )
+                .await
+        }
+        None => Ok(()),
     };
-    if guarded
-        && (!reserved
-            || write_marker(
-                state,
-                tool,
-                (write_id, approval_id),
-                reviewed.as_ref(),
-                orbit_contracts::GITHUB_WRITE_START,
-                None,
-            )
-            .await
-            .is_err())
-    {
-        return Err(fail(
+    if guarded && reserved.is_ok() {
+        reserved = write_marker(
             state,
             tool,
-            &arguments,
-            approval_id,
-            "Cannot reserve GitHub write. Inspect earlier writes before retrying.",
+            (write_id, approval_id),
+            reviewed.as_ref(),
+            orbit_contracts::GITHUB_WRITE_START,
+            None,
         )
-        .await);
+        .await;
+    }
+    if let Err(error) = reserved {
+        let error = not_reserved("GitHub", &error);
+        return Err(fail(state, tool, &arguments, approval_id, error).await);
     }
     // A GitLab push or merge request, reviewed or not, is recorded by project id before
     // any network I/O (#698). A target that cannot be named or an intent the control
     // plane refuses stops the write.
-    let bound = if state.binding(tool).slug == "gitlab"
-        && matches!(
-            tool.capability.as_str(),
-            "repo.push" | "merge_requests.create"
-        ) {
+    let bound = if state.binding(tool).slug == "gitlab" && records_write(tool) {
         let target = gitlab_receipt::intent(
             state,
             tool,
@@ -1899,15 +1926,9 @@ async fn reserve(
                 &orbit_contracts::delivery::BoundWriteReceipt::Intent(target.intent.clone()),
             )
             .await;
-        if reserved.is_err() {
-            return Err(fail(
-                state,
-                tool,
-                &arguments,
-                approval_id,
-                "Cannot reserve GitLab write. Inspect earlier writes of this run before retrying.",
-            )
-            .await);
+        if let Err(error) = reserved {
+            let error = not_reserved("GitLab", &error);
+            return Err(fail(state, tool, &arguments, approval_id, error).await);
         }
         Some(target)
     } else {
@@ -1923,6 +1944,16 @@ async fn reserve(
         bound,
         write_id,
     })
+}
+
+/// Why a write was not recorded, and so not sent. A refusal does not block the run in the
+/// broker: the unconfirmed write can be one of another step that is still at work.
+fn not_reserved(host: &str, error: &anyhow::Error) -> String {
+    let reason = match crate::retry::status_of(error) {
+        Some(409) => "The control plane refused it: another push or change request of this run has no confirmation, or the run may not write any more. A person has to check the code host before this is asked again.",
+        _ => "The control plane could not record it. This can be tried again later.",
+    };
+    format!("Cannot reserve {host} write. Nothing was sent. {reason}")
 }
 
 /// The three calls a combined delivery ([`DELIVER`]) stands for, on its own binding:
@@ -2003,6 +2034,7 @@ async fn deliver(
 ) -> axum::response::Response {
     let mut done: Vec<(String, Value)> = Vec::new();
     for (step, arguments) in steps {
+        let repository = arguments["repository"].as_str().map(str::to_owned);
         let ready = reserve(
             state,
             &step,
@@ -2017,6 +2049,22 @@ async fn deliver(
             Err(error) => Err(error),
         };
         match outcome {
+            // Nothing to commit is fine while earlier commits wait to be pushed. Without
+            // any, the push would make a branch and a request for no change.
+            Ok(value) if value["status"] == "no_changes" => {
+                let connection = state.binding(&step).connection.id;
+                let earlier = match state.repo_target(repository.as_deref(), connection) {
+                    Ok((root, _, _)) => {
+                        crate::git::review::has_own_commit(&root, &state.cancel).await
+                    }
+                    Err(_) => false,
+                };
+                if !earlier {
+                    let message = "Nothing to deliver: there are no changes to commit and no commits made in this checkout. Nothing was sent.";
+                    return mcp_text(json!({ "error": message, "done": {} }), true);
+                }
+                done.push((step.capability, value));
+            }
             Ok(value) => done.push((step.capability, value)),
             Err(error) => {
                 let before = match done.as_slice() {
@@ -2027,8 +2075,14 @@ async fn deliver(
                         .collect::<Vec<_>>()
                         .join(", "),
                 };
+                // For a push or change request, the error above says what is left to do:
+                // the separate tools are held to the same receipts.
+                let next = match records_write(&step) {
+                    true => "",
+                    false => " Finish with the separate tools.",
+                };
                 let message = format!(
-                    "{} failed: {}. Done before it: {before}. Nothing after it was attempted and nothing is retried. Finish with the separate tools.",
+                    "{} failed: {}. Done before it: {before}. Nothing after it was attempted and nothing is retried.{next}",
                     step.capability,
                     error.message.trim_end_matches('.'),
                 );
@@ -2040,11 +2094,22 @@ async fn deliver(
     mcp_text(Value::Object(done.into_iter().collect()), false)
 }
 
+/// Whether the control plane keeps a receipt of this write to a code host.
+fn records_write(tool: &ToolSpec) -> bool {
+    matches!(
+        tool.capability.as_str(),
+        "repo.push" | "pulls.create" | "merge_requests.create"
+    )
+}
+
 /// Whether the control plane keeps a receipt of this write to GitHub.
 fn guarded_write(state: &BrokerState, tool: &ToolSpec) -> bool {
-    state.binding(tool).slug == "github"
-        && matches!(tool.capability.as_str(), "repo.push" | "pulls.create")
+    state.binding(tool).slug == "github" && records_write(tool)
 }
+
+/// What an agent is told once a push or change request of the run has no confirmation.
+const WRITES_BLOCKED: &str =
+    "An earlier push or change request of this run has no confirmation, so this run makes no further one. A person has to check the branch and the change requests on the code host.";
 
 /// Record the start or the confirmed end of a guarded write.
 async fn write_marker(
@@ -2108,10 +2173,15 @@ async fn carry_out_step(state: &BrokerState, call: &ReadyCall) -> Result<Value, 
             match state.repo_target(repository, connection.id) {
                 Ok(target) => target,
                 Err(error) => {
+                    // The receipt of a push is stored by now, and nothing will confirm it.
+                    if records_write(tool) {
+                        state.leave_unconfirmed(tool);
+                    }
                     return Err(fail(state, tool, &call.arguments, approval_id, error).await);
                 }
             };
         if tool.capability == "repo.push" && connection_id != connection.id {
+            state.leave_unconfirmed(tool);
             return Err(fail(state, tool, &call.arguments, approval_id, FOREIGN_CHECKOUT).await);
         }
         let outcome = if tool.capability == "repo.commit" {
@@ -2193,13 +2263,13 @@ async fn carry_out_step(state: &BrokerState, call: &ReadyCall) -> Result<Value, 
     } else {
         match &state.binding(tool).client {
             ConnectorClient::Github(config) => {
-                let args = normalize_github_args(&call.arguments);
+                let args = &call.arguments;
                 if let Some(orbit_contracts::proposal::Proposal::V1(p)) = reviewed {
-                    github::reviewed_pull(&state.http, config, &args, p).await
+                    github::reviewed_pull(&state.http, config, args, p).await
                 } else if reviewed.is_some() {
                     Err("wrong proposal".into())
                 } else {
-                    github::invoke(&state.http, config, &tool.capability, &args).await
+                    github::invoke(&state.http, config, &tool.capability, args).await
                 }
             }
             ConnectorClient::Gitlab(config) => match (bound, reviewed) {
@@ -2264,21 +2334,24 @@ async fn carry_out_step(state: &BrokerState, call: &ReadyCall) -> Result<Value, 
 
     let pull_url = match (&state.binding(tool).client, &result) {
         (ConnectorClient::Github(config), Ok(value)) if tool.capability == "pulls.create" => config
-            .confirmed_pull_url(&normalize_github_args(&call.arguments), value)
+            .confirmed_pull_url(&call.arguments, value)
             .map(str::to_owned),
         _ => None,
     };
     // A result that does not match the recorded intent stays unconfirmed.
     let confirmed = match (receipt, &result) {
         (Some(intent), Ok(value)) => match github_receipt::confirmation(intent, value) {
-            Some(confirmation) => state
-                .client
-                .github_write(
-                    state.execution.id,
-                    &orbit_contracts::delivery::GithubWriteReceipt::Confirmation(confirmation),
-                )
-                .await
-                .is_ok(),
+            Some(confirmation) => {
+                let confirmation =
+                    orbit_contracts::delivery::GithubWriteReceipt::Confirmation(confirmation);
+                // The write is done and proven. Only storing that is tried again.
+                RetryPolicy::lifecycle()
+                    .run("GitHub write confirmation", || {
+                        state.client.github_write(state.execution.id, &confirmation)
+                    })
+                    .await
+                    .is_ok()
+            }
             None => false,
         },
         _ => true,
@@ -2297,40 +2370,45 @@ async fn carry_out_step(state: &BrokerState, call: &ReadyCall) -> Result<Value, 
             .await
             .is_err())
     {
+        state.leave_unconfirmed(tool);
         // What a proven refusal says is worth reading; everything else stays unconfirmed.
         let error = match result {
             Err(error) if error.outcome == CallOutcome::NotApplied => CallError {
                 message: format!(
-                    "GitHub write not done. {}. Inspect the remote branch and PRs before retrying.",
+                    "GitHub write not done. {}. This run makes no further push or pull request. A person has to check the remote branch and PRs.",
                     error.message.trim_end_matches('.')
                 ),
                 ..error
             },
             _ => CallError::unknown(
-                "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
+                "GitHub write unconfirmed. This run makes no further push or pull request. A person has to check the remote branch and PRs.",
             ),
         };
         return Err(fail(state, tool, &call.arguments, approval_id, error).await);
     }
-    // The confirmation is stored once, from what the instance answered by project id.
+    // The confirmation is made once, from what the instance answered by project id.
     // A write that failed, or whose result is not the recorded one, stays unconfirmed:
     // nobody knows what the instance holds until it is read.
     if let Some(target) = bound {
         let confirmed = match &result {
             Ok(value) => match gitlab_receipt::confirmation(&target.intent, value) {
-                Some(confirmation) => state
-                    .client
-                    .bound_write(
-                        state.execution.id,
-                        &orbit_contracts::delivery::BoundWriteReceipt::Confirmation(confirmation),
-                    )
-                    .await
-                    .is_ok(),
+                Some(confirmation) => {
+                    let confirmation =
+                        orbit_contracts::delivery::BoundWriteReceipt::Confirmation(confirmation);
+                    // The write is done and proven. Only storing that is tried again.
+                    RetryPolicy::lifecycle()
+                        .run("GitLab write confirmation", || {
+                            state.client.bound_write(state.execution.id, &confirmation)
+                        })
+                        .await
+                        .is_ok()
+                }
                 None => false,
             },
             Err(_) => false,
         };
         if !confirmed {
+            state.leave_unconfirmed(tool);
             let detail = match &result {
                 Err(error) => format!(" {}.", error.message.trim_end_matches('.')),
                 Ok(_) => String::new(),
@@ -2344,7 +2422,7 @@ async fn carry_out_step(state: &BrokerState, call: &ReadyCall) -> Result<Value, 
             let error = CallError {
                 credential_refused: matches!(&result, Err(error) if error.credential_refused),
                 message: format!(
-                    "GitLab write {state_of_write}.{detail} Inspect the branch and merge requests of the project before retrying."
+                    "GitLab write {state_of_write}.{detail} This run makes no further push or merge request. A person has to check the branch and merge requests of the project."
                 ),
                 outcome,
             };
@@ -2422,7 +2500,7 @@ struct PolicyCheck {
     origin: Option<String>,
     /// The harness's name for the agent that makes the call, when it has more than one:
     /// OpenCode names the helper of a native Agent Team by the file ORBIT wrote for it.
-    /// It only ever makes a decision stricter, see [`BrokerState::autonomy_of`].
+    /// It only ever makes a decision stricter, see [`BrokerState::caller`].
     #[serde(default)]
     agent: Option<String>,
 }
@@ -2917,7 +2995,9 @@ async fn workload_inventory(
         artifact::StoreArtifact,
         operations::inventory::{DeploymentSnapshot, Snapshot},
     };
-    let output = match args.get("artifactName") {
+    // An optional field that a model fills in with null is a field left out.
+    let given = |key: &str| args.get(key).filter(|value| !value.is_null());
+    let output = match given("artifactName") {
         None => None,
         Some(value) => Some(
             state
@@ -2927,7 +3007,7 @@ async fn workload_inventory(
                 .ok_or("declare an inventory output first")?,
         ),
     };
-    let prior = match args.get("compareWith") {
+    let prior = match given("compareWith") {
         None => None,
         Some(value) => {
             let id = value
@@ -3361,8 +3441,8 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
     .await
 }
 
-/// The broker serves one binding per connector type, so the connection the repository
-/// belongs to may have no push tool in this run: the message promises none.
+/// The connection the repository belongs to may have no push tool in this run: the
+/// message promises none.
 const FOREIGN_CHECKOUT: &str =
     "This repository belongs to another connection. This binding may not push it.";
 
@@ -3537,7 +3617,7 @@ async fn request_approval_action(
 ) -> anyhow::Result<Approval> {
     // A person already said no to exactly this in this run. Asking again would only
     // put the same question back in the queue, so refuse it here.
-    let fingerprint = action_fingerprint(capability, arguments);
+    let fingerprint = denial_key(capability, connection, &action, arguments);
     if state
         .rejected
         .lock()
@@ -3583,7 +3663,7 @@ async fn request_approval_action(
         )
         .await;
         return Err(ApprovalRefused(format!(
-            "capability '{capability}' requires approval; denied because this run has used up its approval wait budget and will time out"
+            "capability '{capability}' requires approval; denied because this run has used up its approval wait budget"
         ))
         .into());
     };
@@ -3698,8 +3778,24 @@ fn is_remembered_denial(status: &str) -> bool {
     matches!(status, "rejected" | "expired")
 }
 
-/// Identity of an action for "already rejected" checks: the capability plus its
-/// arguments, with object keys in a stable order.
+/// What a person's no is remembered for: the action on this connection and, for a Git
+/// write, the reviewed change. The same words for a corrected change, or for another
+/// connection, are another question.
+fn denial_key(
+    capability: &str,
+    connection: Option<Uuid>,
+    action: &Value,
+    arguments: &Value,
+) -> String {
+    format!(
+        "{connection:?}\u{1f}{}\u{1f}{}",
+        action["proposalDigest"],
+        action_fingerprint(capability, arguments)
+    )
+}
+
+/// Identity of a call: the capability plus its arguments, with object keys in a stable
+/// order.
 fn action_fingerprint(capability: &str, arguments: &Value) -> String {
     fn canonical(value: &Value) -> Value {
         match value {
@@ -3789,22 +3885,6 @@ async fn record_audit(
     {
         tracing::warn!(%error, "failed to write tool audit log");
     }
-}
-
-fn normalize_github_args(arguments: &Value) -> Value {
-    let mut args = arguments.clone();
-    if args.get("owner").and_then(Value::as_str).is_none()
-        && args.get("repo").and_then(Value::as_str).is_none()
-    {
-        if let Some(repository) = args.get("repository").and_then(Value::as_str) {
-            if let Some((owner, repo)) = repository.split_once('/') {
-                let (owner, repo) = (owner.to_string(), repo.to_string());
-                args["owner"] = json!(owner);
-                args["repo"] = json!(repo);
-            }
-        }
-    }
-    args
 }
 
 fn authorized(headers: &HeaderMap, token: &str) -> bool {
@@ -4161,6 +4241,31 @@ mod tests {
                 &json!({ "owner": "acme", "repo": "site", "number": 58, "body": "hi" }),
             )
         );
+    }
+
+    /// A no is remembered for the connection and the change it was said to.
+    #[test]
+    fn a_rejection_holds_for_its_connection_and_its_change() {
+        let (first, second) = (Some(Uuid::from_u128(1)), Some(Uuid::from_u128(2)));
+        let key = |connection, digest: Value, branch: &str| {
+            let action = json!({ "proposalDigest": digest });
+            denial_key(
+                "repo.push",
+                connection,
+                &action,
+                &json!({ "branch": branch }),
+            )
+        };
+        let rejected = key(first, json!("a"), "orbit/12");
+        assert_eq!(rejected, key(first, json!("a"), "orbit/12"));
+        for other in [
+            key(second, json!("a"), "orbit/12"),
+            key(first, json!("b"), "orbit/12"),
+            key(first, Value::Null, "orbit/12"),
+            key(first, json!("a"), "orbit/13"),
+        ] {
+            assert_ne!(rejected, other);
+        }
     }
 
     fn request(tool: &str, effect: Option<CapabilityEffect>, arguments: Value) -> PolicyCheck {
@@ -5119,6 +5224,8 @@ mod tests {
         /// GitHub write receipts the broker stored, and whether the API refuses them.
         receipts: std::sync::Mutex<Vec<Value>>,
         refuse_receipts: std::sync::atomic::AtomicBool,
+        /// How many confirmations of a write are answered 503 before one is stored.
+        failing_confirmations: std::sync::Mutex<u32>,
         /// Review evidence the broker uploaded and approvals it spent (#697).
         uploads: std::sync::Mutex<Vec<Value>>,
         consumed: std::sync::Mutex<Vec<Value>>,
@@ -5264,6 +5371,11 @@ mod tests {
             .load(std::sync::atomic::Ordering::SeqCst)
         {
             return StatusCode::CONFLICT;
+        }
+        let mut failing = api.failing_confirmations.lock().unwrap();
+        if body["phase"] == "confirmation" && *failing > 0 {
+            *failing -= 1;
+            return StatusCode::SERVICE_UNAVAILABLE;
         }
         api.receipts.lock().unwrap().push(body);
         StatusCode::NO_CONTENT
@@ -7289,6 +7401,49 @@ mod tests {
         (handle, control_plane, github, execution)
     }
 
+    /// The same broker as a run without an unconfirmed write would have it.
+    fn next_run(handle: &BrokerHandle) {
+        handle.state.unconfirmed.lock().unwrap().clear();
+    }
+
+    /// Control-plane restarts while the confirmation of a done and proven write is
+    /// stored: it is sent again, the host sees one write, and the next one goes on.
+    #[tokio::test]
+    async fn a_github_confirmation_is_stored_again_after_a_503() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (handle, api, github, _) = start_github_broker(workspace.path()).await;
+        *api.failing_confirmations.lock().unwrap() = 1;
+        for (branch, writes) in [("orbit/1", 1), ("orbit/2", 2)] {
+            let arguments = json!({"title": "Fix", "head": branch, "base": "main"});
+            let created = broker_call(&handle, "github_pulls_create", arguments).await;
+            assert_eq!(created["isError"], false, "{created}");
+            assert_eq!(github.pulls.lock().unwrap().len(), writes);
+            assert_eq!(receipt_phases(&api).len(), writes * 2);
+        }
+        assert_eq!(*api.failing_confirmations.lock().unwrap(), 0);
+    }
+
+    /// The same on GitLab, inside a combined delivery: the merge request follows.
+    #[tokio::test]
+    async fn a_gitlab_confirmation_is_stored_again_after_a_503() {
+        let (handle, api, gitlab, _root) = start_gitlab_broker_granting(Some(4711), 4, true).await;
+        *api.failing_confirmations.lock().unwrap() = 1;
+        let delivered = broker_call(
+            &handle,
+            "gitlab_repo_deliver",
+            json!({"message": "Explain", "branch": "orbit/12", "title": "Fix"}),
+        )
+        .await;
+        assert_eq!(delivered["isError"], false, "{delivered}");
+        assert_eq!(*api.failing_confirmations.lock().unwrap(), 0);
+        assert_eq!(
+            gitlab.count("POST /acme/platform/app.git/git-receive-pack"),
+            1
+        );
+        assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 1);
+        assert_eq!(receipt_phases(&api).len(), 4);
+    }
+
     /// #657: the receipt is stored before GitHub is contacted, and a refusal stops
     /// the write. The confirmation carries GitHub's identities, not agent text.
     #[tokio::test]
@@ -7354,6 +7509,7 @@ mod tests {
         let receipts = std::mem::take(&mut *api.receipts.lock().unwrap());
         assert_eq!(receipts.len(), 1, "{receipts:?}");
         assert_eq!(receipts[0]["phase"], "intent");
+        next_run(&handle);
         // A pull request from a fork cannot be described: no receipt, as before #657.
         let fork = broker_call(
             &handle,
@@ -8029,6 +8185,21 @@ mod tests {
         Arc<MockGitlab>,
         tempfile::TempDir,
     ) {
+        start_gitlab_broker_allowing(bound_to, level, deliver, &[GITLAB_PROJECT]).await
+    }
+
+    /// [`start_gitlab_broker_granting`] with this one entry in `allowedProjects`.
+    async fn start_gitlab_broker_allowing(
+        bound_to: Option<u64>,
+        level: u8,
+        deliver: bool,
+        allowed: &[&str],
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGitlab>,
+        tempfile::TempDir,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let run = |dir: &std::path::Path, args: &[&str]| {
             let output = std::process::Command::new("git")
@@ -8084,7 +8255,7 @@ mod tests {
         let (connection_id, mut connection) = x_connection(&url);
         // No default project: the run's own repository is the project.
         connection["connection"]["config"] = json!({"baseUrl": format!("{url}/api/v4"),
-            "cloneBaseUrl": url, "allowedProjects": [GITLAB_PROJECT]});
+            "cloneBaseUrl": url, "allowedProjects": allowed});
         connection["connector"]["slug"] = json!("gitlab");
         let mut granted = vec![
             ("repo.commit", "write"),
@@ -8361,9 +8532,196 @@ mod tests {
                 json!(["intent", "merge_requests.create"])
             ]
         );
+        // The run writes nothing more, and does not send the agent to try.
+        assert!(
+            text.contains("This run makes no further push") && !text.contains("separate tools"),
+            "{text}"
+        );
         // The same call again finds nothing to commit, and asks nobody.
         assert_eq!(deliver("orbit/12").await["isError"], true);
         assert_eq!((asked(), spent()), (2, 1));
+        // Nor does a push or a merge request on its own: the control plane would refuse
+        // it after the review.
+        for (tool, arguments) in [
+            ("gitlab_repo_push", json!({"branch": "orbit/13"})),
+            (
+                "gitlab_merge_requests_create",
+                json!({"sourceBranch": "orbit/12", "title": "Fix"}),
+            ),
+        ] {
+            let blocked = broker_call(&handle, tool, arguments).await;
+            assert_eq!(result_payload(&blocked)["error"], WRITES_BLOCKED);
+        }
+        assert_eq!((asked(), spent()), (2, 1));
+        assert_eq!(receipt_phases(&api).len(), 3);
+    }
+
+    /// The base branch moves on the host while a person reads a combined delivery: the
+    /// approval is not spent, nothing is committed and nothing is sent. On both hosts.
+    #[tokio::test]
+    async fn a_delivery_whose_base_moves_during_the_review_spends_nothing() {
+        let check = |delivered: Value, api: &MockControlPlane| {
+            assert_eq!(delivered["isError"], true, "{delivered}");
+            assert_eq!(
+                result_payload(&delivered)["error"],
+                gitlab_proposal::DELIVERY_BASE_CHANGED
+            );
+            assert_eq!(api.approvals.lock().unwrap().len(), 1);
+            assert!(api.consumed.lock().unwrap().is_empty());
+            assert!(api.receipts.lock().unwrap().is_empty());
+        };
+        let arguments = json!({"message": "Explain", "branch": "orbit/12", "title": "Fix"});
+
+        let (handle, api, gitlab, root) = start_gitlab_broker_granting(Some(4711), 3, true).await;
+        let workspace = root.path().join("checkout");
+        let head = git_in(&workspace, &["rev-parse", "HEAD"]);
+        std::fs::write(workspace.join("NOTES.md"), "Why.\n").unwrap();
+        let host = gitlab.clone();
+        *api.while_pending.lock().unwrap() = Some(Box::new(move || {
+            *host.misreported.lock().unwrap() = Some("main".into());
+        }));
+        check(
+            broker_call(&handle, "gitlab_repo_deliver", arguments.clone()).await,
+            &api,
+        );
+        assert_eq!(git_in(&workspace, &["rev-parse", "HEAD"]), head);
+        assert_eq!(gitlab.head("orbit/12"), None);
+
+        let (workspace, head) = github_checkout();
+        let dir = workspace.path();
+        let all = [("repo.commit", "write"), (DELIVER, "external_side_effect")];
+        let (handle, api, github, _) =
+            start_github_broker_granting(dir, json!({}), Vec::new(), 3, &all, &[]).await;
+        api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+        let main = |sha: &str| [("main".to_owned(), sha.to_owned())];
+        github.branches.lock().unwrap().extend(main(&head));
+        let (host, moved) = (github.clone(), main(PR_BASE));
+        *api.while_pending.lock().unwrap() = Some(Box::new(move || {
+            host.branches.lock().unwrap().extend(moved);
+        }));
+        check(
+            broker_call(&handle, "github_repo_deliver", arguments).await,
+            &api,
+        );
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), head);
+    }
+
+    /// A person says no to a push. The same commit is not asked for again, a corrected
+    /// one is.
+    #[tokio::test]
+    async fn a_rejected_push_may_be_asked_again_only_for_another_commit() {
+        let (handle, api, gitlab, root) = start_gitlab_broker(Some(4711)).await;
+        let workspace = root.path().join("checkout");
+        let push = || broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"}));
+        let asked = || api.approvals.lock().unwrap().len();
+        *api.approval_status.lock().unwrap() = Some("rejected".into());
+        assert_eq!(push().await["isError"], true);
+        *api.approval_status.lock().unwrap() = None;
+        let again = push().await;
+        assert!(
+            again["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("already rejected"),
+            "{again}"
+        );
+        assert_eq!((asked(), gitlab.head("orbit/12")), (1, None));
+        git_in(
+            &workspace,
+            &["commit", "-q", "--allow-empty", "-m", "corrected"],
+        );
+        let corrected = push().await;
+        assert_eq!(corrected["isError"], false, "{corrected}");
+        assert_eq!(asked(), 2);
+    }
+
+    /// A project the connection allows by its id is the run's project when the instance
+    /// says so, and only then. The reviewer reads the title that is sent: GitLab marks a
+    /// draft there.
+    #[tokio::test]
+    async fn a_merge_request_of_a_project_allowed_by_id_is_sent_as_reviewed() {
+        // At level 4 no review stands between the call and the host.
+        for (allowed, level) in [
+            (["4711", "x/y"], 3),
+            (["9", "x/y"], 3),
+            (["4711", "x/y"], 4),
+            (["9", "x/y"], 4),
+        ] {
+            let ok = allowed[0] == "4711";
+            let (handle, api, gitlab, root) =
+                start_gitlab_broker_allowing(None, level, false, &allowed).await;
+            let bare = gitlab.bare();
+            git_in(
+                &root.path().join("checkout"),
+                &["push", "-q", bare.to_str().unwrap(), "orbit/12"],
+            );
+            let created = broker_call(
+                &handle,
+                "gitlab_merge_requests_create",
+                json!({"sourceBranch": "orbit/12", "title": "Fix", "draft": true}),
+            )
+            .await;
+            assert_eq!(created["isError"], !ok, "{created}");
+            let asked = api.approvals.lock().unwrap().len();
+            assert_eq!(asked, usize::from(ok && level == 3));
+            if asked == 1 {
+                let action = api.approvals.lock().unwrap()[0]["action"].clone();
+                assert_eq!(action["arguments"]["title"], "Draft: Fix");
+            }
+            if !ok {
+                assert!(gitlab.merge_requests.lock().unwrap().is_empty());
+                assert!(receipt_phases(&api).is_empty());
+            } else {
+                assert_eq!(
+                    gitlab.merge_requests.lock().unwrap()[0],
+                    json!({"title": "Draft: Fix", "source_branch": "orbit/12", "target_branch": "main"})
+                );
+            }
+        }
+    }
+
+    /// An optional field that a model fills in with null is a field left out: the
+    /// inventory gets past the outputs of the step and stops at the connection's scope.
+    #[tokio::test]
+    async fn an_inventory_takes_null_for_an_output_it_does_not_store() {
+        let (connection_id, connection) = connection_record(
+            "kubernetes",
+            json!({"authMode": "service_account", "apiServer": "https://cluster.example",
+                "namespaces": ["demo"], "allowedResources": ["deployments"]}),
+            json!([{ "id": "workloads.inventory", "effect": "read" }]),
+        );
+        let (client, _) = spawn_control_plane(connection).await;
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [{ "connector": "kubernetes", "connectionId": connection_id,
+                "capabilities": ["workloads.inventory"] }],
+            "autonomy": { "level": 1 }
+        }))
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &broker_execution(),
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: local_http(),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("broker");
+        let answer = broker_call(
+            &handle,
+            "kubernetes_workloads_inventory",
+            json!({"namespace": "demo", "artifactName": null, "compareWith": null}),
+        )
+        .await;
+        assert_eq!(result_payload(&answer)["error"], "pods access required");
     }
 
     /// #672: where policy allows the three writes without a review, the combined call
@@ -8385,8 +8743,47 @@ mod tests {
         assert_eq!(gitlab.head("orbit/12").as_deref(), Some(head.as_str()));
         assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 1);
         assert_eq!(receipt_phases(&api).len(), 4);
-        let receipts = api.receipts.lock().unwrap();
-        assert!(receipts.iter().all(|r| r.get("approvalId").is_none()));
+        {
+            let receipts = api.receipts.lock().unwrap();
+            assert!(receipts.iter().all(|r| r.get("approvalId").is_none()));
+        }
+
+        // Nothing new to commit, and earlier commits that the base lacks: delivered.
+        let deliver = |branch: &str| {
+            let arguments = json!({"message": "Explain", "branch": branch, "title": "Fix"});
+            broker_call(&handle, "gitlab_repo_deliver", arguments)
+        };
+        let earlier = deliver("orbit/13").await;
+        assert_eq!(earlier["isError"], false, "{earlier}");
+        assert_eq!(gitlab.head("orbit/13").as_deref(), Some(head.as_str()));
+        assert_eq!(receipt_phases(&api).len(), 8);
+        // Nothing at all: no branch and no request for no change.
+        git_in(&workspace, &["reset", "-q", "--hard", "origin/main"]);
+        let nothing = deliver("orbit/14").await;
+        assert_eq!(nothing["isError"], true, "{nothing}");
+        assert_eq!(gitlab.head("orbit/14"), None);
+        assert_eq!(receipt_phases(&api).len(), 8);
+
+        // The separate tools are the way on after a failed commit, not after a push that
+        // the control plane refuses: it would refuse that one again, after a review.
+        let arguments = json!({"message": " ", "branch": "orbit/14", "title": "Fix"});
+        let uncommitted = broker_call(&handle, "gitlab_repo_deliver", arguments).await;
+        let text = |answer: &Value| answer["content"][0]["text"].as_str().unwrap().to_owned();
+        assert!(
+            text(&uncommitted).contains("Finish with the separate tools"),
+            "{uncommitted}"
+        );
+        std::fs::write(workspace.join("NOTES.md"), "Again.\n").unwrap();
+        api.refuse_receipts
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = deliver("orbit/14").await;
+        assert!(
+            text(&refused).contains("Cannot reserve GitLab write")
+                && text(&refused).contains("A person has to check the code host")
+                && !text(&refused).contains("separate tools"),
+            "{refused}"
+        );
+        assert_eq!(gitlab.head("orbit/14"), None);
     }
 
     /// A GitHub checkout of `acme/app` with one commit on `main`, as cloned, and one
@@ -8563,6 +8960,20 @@ mod tests {
             json!([head, action["proposalDigest"]])
         );
         assert!(receipts[0]["approvalId"].is_string());
+        // The run makes no further push, so nobody is asked to review one.
+        assert!(
+            text.contains("This run makes no further push") && !text.contains("separate tools"),
+            "{text}"
+        );
+        for (tool, arguments) in [
+            ("github_repo_push", json!({"branch": "orbit/issue-12"})),
+            ("github_repo_deliver", arguments.clone()),
+        ] {
+            let blocked = broker_call(&handle, tool, arguments).await;
+            assert_eq!(result_payload(&blocked)["error"], WRITES_BLOCKED);
+        }
+        assert_eq!(api.approvals.lock().unwrap().len(), 1);
+        assert_eq!(receipt_phases(&api).len(), 1);
 
         // Without the commit tool the agent does not hold the combined call.
         std::fs::write(dir.join("c"), "c").unwrap();
@@ -8827,6 +9238,7 @@ mod tests {
         );
         assert_eq!((asked(), spent()), (5, 4));
         assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 3);
+        next_run(&handle);
 
         // A person says no, or the request expires: nothing is spent or written.
         for status in ["rejected", "expired"] {
@@ -8910,6 +9322,7 @@ mod tests {
             );
         }
         *gitlab.misreported.lock().unwrap() = None;
+        next_run(&handle);
 
         // The path now names another project: no reviewer is asked, nothing is sent.
         gitlab.project_id.store(4712, SeqCst);
@@ -9084,6 +9497,11 @@ mod tests {
         assert_eq!(recorded[4]["phase"], "intent");
         assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 2);
         gitlab.drop_create_reply.store(false, SeqCst);
+        // Without a review too, the run sends nothing after it.
+        let blocked = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/13"})).await;
+        assert_eq!(result_payload(&blocked)["error"], WRITES_BLOCKED);
+        assert_eq!(receipts().len(), 5);
+        next_run(&handle);
 
         // The branch cannot be confirmed after a push: recorded, pushed once, and
         // left without a confirmation.
@@ -9110,6 +9528,7 @@ mod tests {
         );
         assert_eq!(gitlab.head("orbit/13").as_deref(), Some(second.as_str()));
         *gitlab.misreported.lock().unwrap() = None;
+        next_run(&handle);
 
         // The path now names another project: the target cannot be named, so nothing
         // is recorded and nothing is sent.

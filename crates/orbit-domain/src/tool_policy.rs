@@ -205,10 +205,6 @@ impl ToolPolicyOutcome {
             impact: None,
         }
     }
-
-    pub fn is_allowed(&self) -> bool {
-        self.decision == PolicyDecision::Allow
-    }
 }
 
 /// Combine the platform decision with matching tool-policy rules.
@@ -322,7 +318,7 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
     let fail_closed = rule.action != ToolPolicyAction::Allow;
     if let Some(pattern) = &matcher.tool {
         // Tool names differ in case between harnesses (`bash` vs `Bash`).
-        if !glob_match(&pattern.to_lowercase(), &call.tool.to_lowercase()) {
+        if !glob_match(&pattern.trim().to_lowercase(), &call.tool.to_lowercase()) {
             return false;
         }
     }
@@ -330,7 +326,7 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
         let Some(capability) = call.capability.as_deref() else {
             return false;
         };
-        if !glob_match(pattern, capability) {
+        if !glob_match(pattern.trim(), capability) {
             return false;
         }
     }
@@ -343,7 +339,7 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
         let Some(connection) = call.connection.as_deref() else {
             return false;
         };
-        if !glob_match(pattern, connection) {
+        if !glob_match(pattern.trim(), connection) {
             return false;
         }
     }
@@ -958,6 +954,20 @@ mod tests {
             &call("Bash", serde_json::json!({ "command": "git push" })),
         );
         assert_eq!(outcome.decision, PolicyDecision::RequireApproval);
+    }
+
+    #[test]
+    fn spaces_around_a_pattern_do_not_disarm_a_rule() {
+        let deny = rule(
+            "deny shell",
+            ToolPolicyAction::Deny,
+            ToolPolicyMatcher {
+                tool: Some(" bash ".into()),
+                ..Default::default()
+            },
+        );
+        assert!(matches(&deny, &call("bash", serde_json::json!({}))));
+        assert!(!matches(&deny, &call("read", serde_json::json!({}))));
     }
 
     #[test]

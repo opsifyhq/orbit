@@ -6,8 +6,9 @@
 use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
-use crate::gitlab::{encode, listed, page_number, page_query, PAGE_SIZE};
-use orbit_security::body::BodyError;
+use crate::gitlab::{
+    encode, listed, normalize_path, page_number, page_query, path_list, send, PAGE_SIZE,
+};
 
 #[derive(Clone)]
 pub struct GitHubClientConfig {
@@ -31,18 +32,6 @@ impl std::fmt::Debug for GitHubClientConfig {
 
 impl GitHubClientConfig {
     pub fn from_connection(config: &Value, token: Option<String>) -> Self {
-        let allowed_repositories = config
-            .get("allowedRepositories")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
         Self {
             base_url: config
                 .get("baseUrl")
@@ -51,7 +40,7 @@ impl GitHubClientConfig {
                 .trim_end_matches('/')
                 .to_string(),
             token,
-            allowed_repositories,
+            allowed_repositories: path_list(config, "allowedRepositories"),
             default_repository: config
                 .get("defaultRepository")
                 .and_then(Value::as_str)
@@ -59,13 +48,27 @@ impl GitHubClientConfig {
         }
     }
 
+    /// The repository a call names, as `owner` and `repo` or as `repository`, else the
+    /// connection's default. The default stands in only for a call that names no
+    /// repository at all, never for a name that is incomplete.
     pub(crate) fn repo(&self, args: &Value) -> Result<(String, String), String> {
-        let combined = match (
-            args.get("owner").and_then(Value::as_str),
-            args.get("repo").and_then(Value::as_str),
-        ) {
-            (Some(owner), Some(repo)) => format!("{owner}/{repo}"),
-            _ => self.default_repository.clone().ok_or_else(|| {
+        let text = |key: &str| match &args[key] {
+            Value::Null => Ok(None),
+            Value::String(name) => Ok(Some(name.as_str())),
+            _ => Err(format!("{key} must be text")),
+        };
+        let pair = match (text("owner")?, text("repo")?) {
+            (Some(owner), Some(repo)) => Some(format!("{owner}/{repo}")),
+            (None, None) => None,
+            _ => return Err("give both owner and repo, or repository as owner/repo".into()),
+        };
+        let combined = match (pair, text("repository")?) {
+            (Some(pair), Some(name)) if !pair.eq_ignore_ascii_case(name) => {
+                return Err("owner/repo and repository name different repositories".into())
+            }
+            (Some(pair), _) => pair,
+            (None, Some(name)) => name.to_owned(),
+            (None, None) => self.default_repository.clone().ok_or_else(|| {
                 "owner and repo are required (or set config.defaultRepository)".to_string()
             })?,
         };
@@ -77,7 +80,7 @@ impl GitHubClientConfig {
         if !self.allowed_repositories.is_empty()
             && !self
                 .allowed_repositories
-                .contains(&format!("{owner}/{repo}").to_lowercase())
+                .contains(&normalize_path(&format!("{owner}/{repo}")))
         {
             return Err(format!(
                 "repository {owner}/{repo} is not in the connection's allowedRepositories allowlist"
@@ -354,25 +357,7 @@ pub async fn invoke(
         _ => {}
     }
 
-    // From here a write may have reached GitHub: no plain message may leave with `?`.
-    let response = request.send().await.map_err(|e| {
-        CallError::unanswered(
-            orbit_security::never_sent(&e),
-            format!("GitHub request failed: {e}"),
-        )
-    })?;
-    let status = response.status();
-    let body: Value = match orbit_security::body::json(response).await {
-        Ok(body) => body,
-        Err(error) if status.is_success() || matches!(error, BodyError::TooLarge) => {
-            return Err(CallError::answered(
-                status.as_u16(),
-                format!("GitHub returned {status}, but {error}"),
-            ))
-        }
-        Err(_) => json!({ "message": "empty GitHub response" }),
-    };
-
+    let (status, body) = send("GitHub", request).await?;
     if !status.is_success() {
         let message = body
             .get("message")
@@ -566,6 +551,45 @@ mod tests {
             .is_err());
         assert!(config.repo(&json!({"owner":"../","repo":"orbit"})).is_err());
         assert!(config.repo(&json!({})).is_err());
+    }
+
+    /// The default repository is for a call that names none. An incomplete name, or two
+    /// that disagree, is refused: a person would approve another target than is written.
+    #[test]
+    fn the_default_repository_stands_in_only_for_a_missing_name() {
+        let config = GitHubClientConfig::from_connection(
+            &json!({ "defaultRepository": "acme/app", "allowedRepositories": [" /Acme/App/ ", "acme/other"] }),
+            None,
+        );
+        for (args, repository) in [
+            (json!({}), Some("acme/app")),
+            (
+                json!({"owner": null, "repo": null, "repository": null}),
+                Some("acme/app"),
+            ),
+            (
+                json!({"owner": "acme", "repo": "other"}),
+                Some("acme/other"),
+            ),
+            (json!({"repository": "acme/other"}), Some("acme/other")),
+            (
+                json!({"owner": "acme", "repo": "other", "repository": "Acme/Other"}),
+                Some("acme/other"),
+            ),
+            (json!({"repo": "other"}), None),
+            (json!({"owner": "acme"}), None),
+            (json!({"repository": "other"}), None),
+            (json!({"repo": "app", "repository": "acme/app"}), None),
+            (
+                json!({"owner": "acme", "repo": "other", "repository": "acme/app"}),
+                None,
+            ),
+            (json!({"owner": "acme", "repo": 5}), None),
+            (json!({"repository": "mallory/app"}), None),
+        ] {
+            let found = config.repo(&args).ok().map(|(o, r)| format!("{o}/{r}"));
+            assert_eq!(found.as_deref(), repository, "{args}");
+        }
     }
 
     #[test]

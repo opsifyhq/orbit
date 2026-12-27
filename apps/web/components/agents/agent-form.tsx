@@ -2,7 +2,7 @@
 
 import { refusedCapabilities } from "@/lib/connection-usage-meta";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode, useEffect } from "react";
+import { useMemo, useRef, useState, useEffect } from "react";
 import Link from "next/link";
 import { Check, Maximize2, Plus, Trash2 } from "lucide-react";
 
@@ -26,11 +26,10 @@ import { RequiredToolsPicker } from "@/components/required-tools-picker";
 import { joinTools } from "@/lib/worker-tools";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { FormSection, FormSections, useFormSection } from "@/components/ui/form-section";
 import {
-  SectionCard,
   SectionPills,
   SectionRail,
-  sectionNeighbours,
   type NavSection,
 } from "@/components/ui/section-nav";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -114,16 +113,6 @@ function sectionFromHash(value: string): SectionId | null {
   if ((SECTION_ORDER as string[]).includes(value)) return value as SectionId;
   return SECTION_ALIASES[value] ?? null;
 }
-
-/** The section on screen, and how to move between sections. */
-const SectionContext = createContext<{
-  active: SectionId;
-  go: (id: SectionId) => void;
-  /** The sections this form has: Access control is left out when nothing can be chosen in it. */
-  order: SectionId[];
-  /** Access control is not a step: the last section says who can see the agent (phones). */
-  accessNote: boolean;
-}>({ active: "identity", go: () => {}, order: SECTION_ORDER, accessNote: false });
 
 /** Which section of the form a schema path belongs to. */
 function sectionForPath(path: string): SectionId {
@@ -240,37 +229,6 @@ function TimeoutField({
   );
 }
 
-function FormSection({
-  id,
-  title,
-  description,
-  keepMounted,
-  children,
-}: {
-  id: SectionId;
-  title: string;
-  description: string;
-  /** Hide instead of unmounting, for a section whose own state Save still reads. */
-  keepMounted?: boolean;
-  children: ReactNode;
-}) {
-  const { active, go, order, accessNote } = useContext(SectionContext);
-  return (
-    <SectionCard
-      id={id}
-      active={active}
-      title={title}
-      description={description}
-      onGo={go}
-      keepMounted={keepMounted}
-      {...sectionNeighbours(order, SECTION_TITLES, id)}
-    >
-      {children}
-      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
-    </SectionCard>
-  );
-}
-
 export function AgentForm({
   initial,
   submitLabel,
@@ -341,9 +299,6 @@ export function AgentForm({
       return provider.name === selected || harnessName === selected;
     });
   }, [providers.data, definition.spec.model.provider]);
-  const runDefaults = (
-    definition.spec as unknown as { runDefaults?: { task?: string } }
-  ).runDefaults;
   const modelOptions = useMemo(() => {
     const settings = (selectedProviderRecord?.config as Record<string, unknown> | undefined)
       ?.settings as Record<string, unknown> | undefined;
@@ -504,8 +459,7 @@ export function AgentForm({
 
   // One section is on screen at a time. The URL hash remembers which, so a reload or a
   // shared link opens the same section.
-  const [active, setActive] = useState<SectionId>("identity");
-  const [focusRequest, setFocusRequest] = useState(0);
+  const { active, setActive, go: goToSection } = useFormSection<SectionId>("identity", sectionFromHash);
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the agent.
   const access = useAccessControlAvailable();
@@ -518,29 +472,6 @@ export function AgentForm({
   useEffect(() => {
     if (absent) setActive(first);
   }, [absent, first]);
-  useEffect(() => {
-    const sync = () => {
-      const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
-      if (fromHash) setActive(fromHash);
-    };
-    sync();
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
-    node?.scrollIntoView({ block: "start" });
-    node
-      ?.querySelector<HTMLElement>("input:not([type=hidden]):not(:disabled), textarea, select")
-      ?.focus({ preventScroll: true });
-  }, [focusRequest, active]);
-
-  function goToSection(id: SectionId) {
-    setActive(id);
-    setFocusRequest((count) => count + 1);
-    window.history.replaceState(null, "", `#${id}`);
-  }
 
   function buildCandidate() {
     // The harness is optional: without one, each run picks it when it starts. When the
@@ -688,7 +619,7 @@ export function AgentForm({
   );
 
   return (
-    <SectionContext.Provider value={{ active, go: goToSection, order, accessNote }}>
+    <FormSections active={active} go={goToSection} order={order} titles={SECTION_TITLES} accessNote={accessNote}>
     <div className="pb-24 lg:pb-0">
       {/* Phone and tablet: the sections as a scrollable row of steps. */}
       <SectionPills
@@ -747,7 +678,6 @@ export function AgentForm({
           {proposalOnly ? null : (
             <FormSection
               id="identity"
-              title="Identity"
               description="How people will find and recognize this agent."
             >
               <Field
@@ -790,7 +720,6 @@ export function AgentForm({
 
           <FormSection
             id="instructions"
-            title="Instructions"
             description="What the agent should do, and the rules it must keep."
           >
             <Field
@@ -847,11 +776,9 @@ export function AgentForm({
             >
               <Textarea
                 id="agent-default-task"
-                value={runDefaults?.task ?? ""}
+                value={spec.runDefaults?.task ?? ""}
                 onChange={(event) =>
-                  updateSpec({
-                    runDefaults: { task: event.target.value || undefined },
-                  } as unknown as Partial<AgentDefinition["spec"]>)
+                  updateSpec({ runDefaults: { task: event.target.value || undefined } })
                 }
               />
             </Field>
@@ -918,7 +845,6 @@ export function AgentForm({
 
           <FormSection
             id="model"
-            title="Model"
             description="Which model the agent thinks with."
           >
             <div className="grid gap-4 sm:grid-cols-2">
@@ -1052,7 +978,6 @@ export function AgentForm({
                 )}
               </Field>
             </div>
-
 
             {(providers.data ?? []).length === 0 && !providers.isLoading ? (
               <Callout tone="info" title="No model provider is set up">
@@ -1200,7 +1125,6 @@ export function AgentForm({
 
           <FormSection
             id="connectors"
-            title="Connectors and skills"
             description="What the agent can reach. ORBIT enforces this list, together with the autonomy level and approvals; without one, only read capabilities are granted."
           >
             <div className="space-y-3">
@@ -1507,7 +1431,6 @@ export function AgentForm({
 
           <FormSection
             id="triggers"
-            title="Triggers"
             description="When the agent runs by itself. You can always run it by hand."
           >
             {spec.triggers.length === 0 ? (
@@ -1614,7 +1537,6 @@ export function AgentForm({
 
           <FormSection
             id="autonomy"
-            title="Autonomy and limits"
             description="How much the agent may do without a person, enforced by ORBIT rather than by the prompt."
           >
             <div className="space-y-2">
@@ -1887,7 +1809,6 @@ export function AgentForm({
             <FormSection
               id="access-control"
               keepMounted
-              title="Access control (RBAC)"
               description="Who can see and use this agent. Saved together with the agent."
             >
               <ResourceAccessFields
@@ -1917,7 +1838,7 @@ export function AgentForm({
         </div>
       </div>
     </div>
-    </SectionContext.Provider>
+    </FormSections>
   );
 }
 

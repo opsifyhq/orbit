@@ -238,10 +238,13 @@ everything the push publishes, against the base branch.
   request.
 - It is refused before you are asked when there is nothing to commit, when the branch
   is the base branch, or when the base branch moved on the host since the checkout.
-  The agent then uses the three separate tools.
-- Your approval is used once. If a step fails, the steps before it stay done, nothing
-  is retried, and the agent finishes with the separate tools, each with its own
-  request. The run's record shows each step with its own entry.
+  The agent then uses the three separate tools. When the base branch moves while you
+  review, the delivery stops before its first step and your approval is not used.
+- Your approval is used once. If a step fails, the steps before it stay done and nothing
+  is retried. After a failed commit the agent goes on with the separate tools, each with
+  its own request. When it is not known whether a push or a change request arrived, the
+  run makes no further one: look on the code host. The run's record shows each step with
+  its own entry.
 - Required checks show no result on this card, as on a commit request: the commit
   does not exist in the checkout until you approve. Approving also pushes it, so reject
   the request if you need a check result first.
@@ -304,36 +307,40 @@ Use this when the web app cannot show the whole change.
 4. If the worker reports a stale or consumed grant, reconcile any external
    effects before requesting a fresh review. Never repeat an uncertain write.
 
-Only complete SHA-1 proposals are supported. GitHub approvals with legacy
-metadata, truncated arguments, more than 64 KiB of arguments, more than 128
-changed paths, unsupported paths or more than 32 KiB of proposal data cannot
-be granted. Drain older workers before rollout. Old refusals remain readable
-and legacy requests can still be rejected. Reconnecting to an identical
-pending action on the same dispatch preserves its original expiry. A changed
-proposal supersedes the pending request for that operation. PostgreSQL records
-one consumption timestamp. Rejection, expiry, cancellation and another
-dispatch prevent use. Changed policy, permissions or connection configuration
-require a fresh request and may require a new execution.
+**What cannot be approved.** ORBIT refuses to grant a proposal that
 
-The broker commits the reviewed tree with its expected parent and updates the
-named ref conditionally. It pushes the full reviewed SHA. Push review requires
-a local remote-tracking ref for the branch the checkout was cloned from: a team
-repository's own `branch`, the run's branch when the run has no repository list,
-else the remote's default branch as the clone recorded it (`origin/HEAD`), else
-`main`. A PR without a `base` targets that branch. A PR requires permission to
-read the head and base on the same GitHub repository.
-GitHub accepts mutable branch names when creating a PR. The worker checks
-both revisions immediately before submission and checks the response.
-A server-side race can still create an unexpected PR. A mismatch is an
-unconfirmed write and requires remote inspection. No automatic retry or
-cleanup is performed by this approval flow.
+- does not name its Git objects by complete SHA-1 IDs, or comes from an older release that
+  did not record what ORBIT needs;
+- has arguments that were cut off or are larger than 64 KiB;
+- changes more than 128 paths, or a path of an unsupported kind;
+- needs more than 32 KiB of proposal data.
+
+You can still read and reject such a request.
+
+**When you are asked again.** An approval is used once, for the run and the action it was
+given for. These need a new decision:
+
+- the proposal changed: the new one replaces the request that waits for that action;
+- the request was cancelled, or its approval was used;
+- the run was handed to a worker again;
+- the policy, a permission or the connection's configuration changed. This may also need a
+  new run.
+
+After a rejection or an expiry you are not asked again in that run for exactly the same
+action: ORBIT refuses it. A corrected change is a new request.
+
+A worker that reconnects to the same waiting action keeps the request and its expiry.
+Before an upgrade, let the workers finish their runs.
+
+How the broker carries out what you approved is in
+[Reviewed Git writes](../architecture/provider-connector-contract.md#reviewed-git-writes).
 
 ## Who can decide
 
 To see the queue or decide, you need the `approvals:decide` permission. The built-in Owner
 and Admin roles have it; Operator and Viewer do not ([roles](rbac.md)). You also need
-**use** access to the agent that raised the request (you own it, you are a lead or member
-of its team, or you are an owner or admin); someone who can only view the agent cannot
+**use** access to the agent that raised the request (you own it, you are a Manager or
+Contributor of its team, or you are an owner or admin); someone who can only view the agent cannot
 decide. The queue only lists requests for agents you can see. **Approve** and **Reject** show
 only on requests you may decide; the others say who can.
 

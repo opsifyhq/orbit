@@ -1,6 +1,6 @@
 //! Memory v2 retrieval and configuration helpers.
 
-use orbit_domain::{AgentSpec, MemorySpec, MemoryStrategy};
+use orbit_domain::{MemorySpec, MemoryStrategy};
 use orbit_store::agent_memory::AgentMemoryEntry;
 use serde_json::Value;
 
@@ -30,49 +30,19 @@ impl MemoryConfig {
         }
     }
 
+    /// From a stored spec, for a run: a limit out of range falls back to its default and
+    /// settings that cannot be read switch memory off, instead of failing the run.
     pub fn from_spec_value(spec: &Value) -> Self {
-        let memory = spec.get("memory");
-        let enabled = memory
-            .and_then(|value| value.get("enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let strategy = match memory
-            .and_then(|value| value.get("strategy"))
-            .and_then(Value::as_str)
-            .unwrap_or("none")
-        {
-            "short_term" => MemoryStrategy::ShortTerm,
-            "summary" => MemoryStrategy::Summary,
-            _ => MemoryStrategy::None,
-        };
-        let retention_days = memory
-            .and_then(|value| value.get("retentionDays"))
-            .and_then(Value::as_u64)
-            .filter(|days| (1..=3650).contains(days))
-            .map(|days| days as i64);
-        let max_entries = memory
-            .and_then(|value| value.get("maxEntries"))
-            .and_then(Value::as_u64)
-            .filter(|entries| (1..=50).contains(entries))
-            .map(|entries| entries as usize)
-            .unwrap_or(MemorySpec::DEFAULT_MAX_ENTRIES as usize);
-        let max_context_bytes = memory
-            .and_then(|value| value.get("maxContextBytes"))
-            .and_then(Value::as_u64)
-            .filter(|bytes| (512..=65_536).contains(bytes))
-            .map(|bytes| bytes as usize)
-            .unwrap_or(MemorySpec::DEFAULT_MAX_CONTEXT_BYTES as usize);
-        Self {
-            enabled,
-            strategy,
-            retention_days,
-            max_entries,
-            max_context_bytes,
-        }
-    }
-
-    pub fn from_agent_spec(spec: &AgentSpec) -> Self {
-        Self::from_spec(&spec.memory)
+        let mut memory: MemorySpec = spec
+            .get("memory")
+            .and_then(|memory| serde_json::from_value(memory.clone()).ok())
+            .unwrap_or_default();
+        memory.retention_days = memory.retention_days.filter(|n| (1..=3650).contains(n));
+        memory.max_entries = memory.max_entries.filter(|n| (1..=50).contains(n));
+        memory.max_context_bytes = memory
+            .max_context_bytes
+            .filter(|n| (512..=65_536).contains(n));
+        Self::from_spec(&memory)
     }
 
     pub fn strategy_label(&self) -> &'static str {

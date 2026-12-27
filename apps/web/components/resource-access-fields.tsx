@@ -16,10 +16,9 @@ import { LoadError } from "@/components/ui/load-error";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ACCESS_ROUTES, visibilityLabel } from "@/lib/access";
-import { listAccessTeams } from "@/lib/access-teams";
 import { request } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
-import { useLicense } from "@/lib/queries";
+import { useAccessTeams, useLicense } from "@/lib/queries";
 import type { NewItemAccess } from "@/lib/resource-save";
 import { sharingInvalidationKeys } from "@/lib/query-keys";
 
@@ -102,11 +101,7 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
   const [visibility, setVisibility] = useState("org");
   const [teamId, setTeamId] = useState("");
   const [draftDirty, setDraftDirty] = useState(false);
-  const teams = useQuery({
-    queryKey: ["access-teams"],
-    queryFn: listAccessTeams,
-    enabled,
-  });
+  const teams = useAccessTeams(enabled);
   // Strict team isolation (Access → Policy) makes the owning team decide who can see a
   // resource, whatever its visibility. Shares its cache with the policy page.
   const policy = useQuery({

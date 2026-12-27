@@ -5,13 +5,14 @@
 //! clients (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`).
 
 use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lettre::message::{header::ContentType, Mailbox};
 use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
 use lettre::transport::smtp::client::{Certificate, SmtpConnection, TlsParameters};
-use lettre::transport::smtp::extension::ClientId;
-use lettre::Message;
+use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
+use lettre::transport::smtp::extension::{ClientId, Extension, MailParameter};
+use lettre::{address::Envelope, Message};
 use orbit_security::{OutboundError, OutboundPolicy};
 use serde::Deserialize;
 
@@ -211,19 +212,52 @@ pub async fn vetted_addresses(
     Ok(addresses)
 }
 
-/// The command timeout lettre's SMTP transport uses by default.
-const SMTP_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the server may take for one command.
+const SMTP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// After this the message itself is not sent any more. With what may follow, a send ends
+/// within the lease of its delivery (`DELIVERY_LEASE`): one that takes longer would be
+/// claimed again and mailed twice.
+const SMTP_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Send `text` to the server at `addresses` (from [`vetted_addresses`], tried in
 /// order), with TLS checked against the configured host name. This is the flow of
-/// lettre's `SmtpTransport` without its name lookup: connect, STARTTLS when required,
-/// authenticate, send.
+/// lettre's `SmtpTransport` without its name lookup and with a deadline: connect,
+/// STARTTLS when required, authenticate, send.
 pub fn send(
     settings: &Settings,
     credential: &Credential,
     text: &str,
     addresses: &[SocketAddr],
 ) -> Result<(), SendError> {
+    send_within(
+        settings,
+        credential,
+        text,
+        addresses,
+        SMTP_TIMEOUT,
+        SMTP_DEADLINE,
+    )
+}
+
+fn send_within(
+    settings: &Settings,
+    credential: &Credential,
+    text: &str,
+    addresses: &[SocketAddr],
+    timeout: Duration,
+    deadline: Duration,
+) -> Result<(), SendError> {
+    let started = Instant::now();
+    let on_time = || {
+        if started.elapsed() < deadline {
+            return Ok(());
+        }
+        Err(SendError {
+            message: "SMTP delivery failed: the server answers too slowly".into(),
+            retryable: true,
+        })
+    };
     let mut builder = Message::builder()
         .from(settings.from.clone())
         .subject(settings.subject.clone());
@@ -261,27 +295,89 @@ pub fn send(
         .filter(|_| settings.security == Security::Tls);
     let hello = ClientId::default();
     let credentials = Credentials::new(credential.username.clone(), credential.password.clone());
-    let delivered = SmtpConnection::connect(addresses, Some(SMTP_TIMEOUT), &hello, wrapper, None)
-        .and_then(|mut connection| {
-            if let (Security::Starttls, Some(parameters)) = (settings.security, &parameters) {
-                connection.starttls(parameters, &hello)?;
-            }
-            connection.auth(DEFAULT_MECHANISMS, &credentials)?;
-            let sent = connection.send(email.envelope(), &email.formatted());
-            connection.abort();
-            sent
-        });
-    delivered.map(|_| ()).map_err(|error| {
-        let retryable = !(error.is_permanent() || error.is_client() || error.is_tls());
-        let status = error
-            .status()
-            .map(|code| format!(" (SMTP {})", code))
-            .unwrap_or_default();
-        SendError {
-            message: format!("SMTP delivery failed{status}: {error}"),
-            retryable,
+    let mut opened = Err(SendError {
+        message: "SMTP delivery failed: no address to connect to".into(),
+        retryable: true,
+    });
+    for address in addresses {
+        on_time()?;
+        opened = SmtpConnection::connect(address, Some(timeout), &hello, wrapper, None)
+            .map_err(smtp_error);
+        if opened.is_ok() {
+            break;
         }
-    })
+    }
+    let mut connection = opened?;
+    if let (Security::Starttls, Some(parameters)) = (settings.security, &parameters) {
+        connection
+            .starttls(parameters, &hello)
+            .map_err(smtp_error)?;
+    }
+    connection
+        .auth(DEFAULT_MECHANISMS, &credentials)
+        .map_err(smtp_error)?;
+    let sent = transmit(
+        &mut connection,
+        email.envelope(),
+        &email.formatted(),
+        on_time,
+    );
+    connection.abort();
+    sent
+}
+
+/// `SmtpConnection::send`, but the message is only handed over while `on_time` holds.
+fn transmit(
+    connection: &mut SmtpConnection,
+    envelope: &Envelope,
+    email: &[u8],
+    on_time: impl Fn() -> Result<(), SendError>,
+) -> Result<(), SendError> {
+    let mut options = vec![];
+    // The body is 7-bit whatever the text is; only an address can need more.
+    if envelope
+        .to()
+        .iter()
+        .chain(envelope.from())
+        .any(|address| !AsRef::<str>::as_ref(address).is_ascii())
+    {
+        if !connection
+            .server_info()
+            .supports_feature(Extension::SmtpUtfEight)
+        {
+            return Err(SendError {
+                message: "SMTP delivery failed: the server does not accept addresses outside ASCII"
+                    .into(),
+                retryable: false,
+            });
+        }
+        options.push(MailParameter::SmtpUtfEight);
+    }
+    connection
+        .command(Mail::new(envelope.from().cloned(), options))
+        .map_err(smtp_error)?;
+    for to in envelope.to() {
+        on_time()?;
+        connection
+            .command(Rcpt::new(to.clone(), vec![]))
+            .map_err(smtp_error)?;
+    }
+    on_time()?;
+    connection.command(Data).map_err(smtp_error)?;
+    connection.message(email).map_err(smtp_error)?;
+    Ok(())
+}
+
+fn smtp_error(error: lettre::transport::smtp::Error) -> SendError {
+    let retryable = !(error.is_permanent() || error.is_client() || error.is_tls());
+    let status = error
+        .status()
+        .map(|code| format!(" (SMTP {})", code))
+        .unwrap_or_default();
+    SendError {
+        message: format!("SMTP delivery failed{status}: {error}"),
+        retryable,
+    }
 }
 
 fn tls_parameters(host: &str) -> Result<TlsParameters, String> {
@@ -447,6 +543,65 @@ mod tests {
                 "rcpt to:<ops@example.test>"
             ]
         );
+    }
+
+    /// A server that accepts the connection and says nothing, or little, is given up in
+    /// time, without the message.
+    #[test]
+    fn a_slow_server_is_given_up_without_sending() {
+        let credential = Credential {
+            username: "orbit".into(),
+            password: "secret".into(),
+        };
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = silent.local_addr().unwrap();
+        let short = Duration::from_millis(100);
+        let error = send_within(
+            &settings(address.port()),
+            &credential,
+            "text",
+            &[address],
+            short,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(error.retryable, "{}", error.message);
+
+        // Every command is answered in time, but together they take too long.
+        let slow = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = slow.local_addr().unwrap();
+        let seen = std::thread::spawn(move || {
+            let (mut stream, _) = slow.accept().unwrap();
+            let reader = BufReader::new(stream.try_clone().unwrap());
+            stream.write_all(b"220 test ESMTP\r\n").unwrap();
+            let mut seen = Vec::new();
+            for line in reader.lines().map_while(Result::ok) {
+                std::thread::sleep(Duration::from_millis(60));
+                let reply: &[u8] = match line.get(..4) {
+                    Some("EHLO") => b"250-test\r\n250 AUTH PLAIN\r\n",
+                    Some("AUTH") => b"235 ok\r\n",
+                    _ => b"250 ok\r\n",
+                };
+                seen.push(line);
+                if stream.write_all(reply).is_err() {
+                    break;
+                }
+            }
+            seen
+        });
+        let error = send_within(
+            &settings(address.port()),
+            &credential,
+            "text",
+            &[address],
+            Duration::from_secs(5),
+            Duration::from_millis(150),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("too slowly"), "{}", error.message);
+        assert!(error.retryable);
+        let seen = seen.join().unwrap();
+        assert!(!seen.iter().any(|line| line == "DATA"), "{seen:?}");
     }
 
     /// The SMTP host is resolved once, through the outbound policy, and the addresses

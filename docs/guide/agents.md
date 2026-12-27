@@ -43,21 +43,44 @@ run. **Run agent** at the top starts one.
 
 ### With Agent Studio
 
+Agent Studio is the full form for an agent. The same screen opens when you create an agent,
+when you choose **Adjust in Agent Studio** in Guided setup and when you choose **Edit** on
+an agent's page.
+
 1. Choose **Set everything myself**. Agent Studio shows one section at a time. The list on
    the left marks what is still missing.
 2. **Identity**: give the agent a name and, if you like, a description.
-3. **Instructions**: write how the agent should behave, whatever the task.
+3. **Instructions**: write how the agent should behave, whatever the task. A default task
+   and constraints are optional.
 4. **Model**: pick the **Model provider** and the **Model**. Leave both as they are to use
-   the model the harness is set up with. **Advanced** holds "Who manages the model"; you
-   rarely need it, because choosing a provider sets it. See
+   the model the harness is set up with. **Advanced** holds "Who manages the model": the
+   harness, or ORBIT with a model provider whose API key ORBIT holds. You rarely need it,
+   because a new agent starts with what fits the harness its runs use and choosing a
+   provider sets it. A saved agent keeps its value. Claude Code cannot use a provider whose
+   key ORBIT holds ([Harnesses](harnesses.md#harness-cards)). See
    [From the demo to a real run](first-real-run.md#4-set-the-model-on-the-agent).
 5. **Connectors and skills**: tick a connector, choose the **Connection** and tick the
-   "Allowed capabilities". Attach skills here too. See [Connections](connections.md).
+   "Allowed capabilities". Attach skills here too. See [Connections](connections.md). Under
+   **Advanced**, "Command-line tools", tick the tools the agent runs itself. Only a worker
+   that has every ticked tool takes the run. The tools its skills need are listed there.
 6. **Triggers**: add a schedule if the agent should run by itself. See
    [Triggers](#triggers).
 7. **Autonomy and limits**: choose the autonomy level (1 Observe to 4 Autonomous) and the
-   **Approval mode**. See [Autonomy](#autonomy).
-8. Choose **Create agent**.
+   **Approval mode**. See [Autonomy](#autonomy). "Run limits" holds the timeout, concurrent
+   runs and runs per hour.
+8. **Access control**: choose the owner team and the visibility
+   ([access teams](access-teams.md)). This section appears only with a license that includes
+   access control.
+9. Choose **Create agent**.
+
+Examples are shown under a field as "For example: ...", never inside it, so an empty field
+is empty. If you have unsaved changes and try to leave, close the tab or follow a link,
+Agent Studio asks first.
+
+If someone else saves the agent while you edit it, Agent Studio shows "Someone saved version
+N while you were editing" and your save is refused. Reload, then make your change again.
+Over the API, send the version you started from as `expectedVersion` to get the same check:
+a newer version is answered with 409.
 
 ## Run and change an agent
 
@@ -71,7 +94,8 @@ run. **Run agent** at the top starts one.
   that changes the definition creates a new version. The **Versions** tab compares and
   restores versions.
 - **Pause** skips its schedules and stops a 24/7 runtime. Runs already queued or running go
-  on, and it can still be run by hand or in an agent team. **Archive agent** retires it and keeps its history.
+  on, and it can still be run by hand or in an agent team. **Resume** makes it Active again.
+  **Archive agent** retires it and keeps its history.
 
 If a run does not start or a write is refused, see [Troubleshooting](troubleshooting.md).
 
@@ -90,7 +114,7 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `metadata.name` / `description` / `labels` | Identity and grouping |
 | `spec.harness` | Deprecated. New versions omit it; older versions may carry a harness `type` and `placement`. The harness is chosen per run (see [Harness and placement](#harness-and-placement)) |
 | `spec.harnessConfig` | Harness-specific options, keyed by harness kind (`opencode`, `pi`) |
-| `spec.model` | Harness-managed provider/model or a platform `openai_compatible` provider. A harness-managed provider can be named by its ORBIT name or the harness's own provider id ([providers](providers.md#harness-managed-providers-in-an-agent)) |
+| `spec.model` | Harness-managed provider/model or a platform provider (`openai_compatible` or `anthropic`). A harness-managed provider can be named by its ORBIT name or the harness's own provider id ([providers](providers.md#harness-managed-providers-in-an-agent)) |
 | `spec.instructions` | Trusted system prompt, kept separate from untrusted input |
 | `spec.runDefaults.task` | Optional task pre-filled for manual runs, at most 96 KiB (the limit for the task of a run); never used as system instructions |
 | `spec.connectors` | Connector bindings (`connector`, `connectionId`, optional unique `alias`, `capabilities`). A connector type can be bound more than once when every binding has an alias; tool names then use `connector_alias_capability` (`kubernetes_prod_pods_list`) |
@@ -112,7 +136,9 @@ are blocked. Already running work is unaffected.
 If you accept running without a token budget, open **Autonomy and limits → Run limits** in
 Agent Studio, choose **Remove cap** and save a new version. For YAML imports,
 omit the field. Check affected schedules and continuous runtimes after upgrading
-and re-enable any that stopped. Keep the agent paused if you need a hard cap.
+and re-enable any that stopped. If you need a hard cap, leave the old value in place: runs
+stay refused. Pausing is not enough, because a paused agent can still be run by hand or in
+an agent team.
 
 ### Autonomy
 
@@ -130,13 +156,12 @@ connector allowlist are allowed at every level.
 
 `approvalMode` is `auto` or `always`. Agent Studio offers them as "Follow the autonomy
 level" (`auto`) and "Ask for approval for every write and side effect" (`always`). With
-`always`, at level 3 and above every write and every external side effect asks for approval
-(`evaluate_capability` in `crates/orbit-domain/src/autonomy.rs`). With `auto`, level 3 asks
+`always`, at level 3 and above every write and every external side effect asks for approval. With `auto`, level 3 asks
 and level 4 runs allowlisted writes without approval. The older value `writes` is still
 accepted and behaves exactly like `always`; Agent Studio shows such an agent as `always`. See
 [Approvals](approvals.md).
 
-Approval is enforced by the platform (`evaluate_capability`), never by the prompt. The
+Approval is enforced by the platform, never by the prompt. The
 tool policy layer can add argument-level restrictions and approvals on top
 ([tool-policies.md](tool-policies.md)).
 
@@ -150,8 +175,8 @@ exportable. Existing runs continue with their original infrastructure controls.
 Before upgrading, enforce and verify isolation on worker or Job pods, for example
 using a Kubernetes NetworkPolicy and a CNI that enforces it. Only then remove the
 legacy policy in Agent Studio under **Autonomy and limits → Run limits**, save and
-check affected schedules and continuous runtimes. Keep agents paused if isolation
-cannot be guaranteed.
+check affected schedules and continuous runtimes. If isolation cannot be guaranteed, leave
+the old policy in place, so that runs stay refused.
 
 ### Triggers
 
@@ -206,15 +231,12 @@ and visibility of the agent; changes need `agents:write` and manage access.
 
 Memory content is stored as ordinary text in the database (not encrypted as a secret) and
 may contain model output. Avoid storing credentials; use secrets/worker variable sets for
-those. Starting with this release, existing `short_term`/`summary` rows remain readable and
-new run summaries are capped around 4 KB.
+those. A run summary is capped around 4 KB.
 
 ### Lifecycle
 
 A new agent is a **Draft**. Draft → Active ⇄ Paused → Archived. A Draft can be run by hand;
-its triggers only fire once it is Active. Use **Pause** and **Resume** on the agent page:
-while an agent is paused its schedules are skipped and a 24/7 runtime stops. Runs already
-queued or running go on, and it can still be run by hand or in an agent team. **Archive agent** stops triggers and means the agent can no
+its triggers only fire once it is Active. **Archive agent** stops triggers and means the agent can no
 longer run or be edited; its versions and execution history are kept. **Restore agent**
 (also offered in the Archived filter of the Agents list) activates an archived agent again.
 **Delete permanently** is offered only for archived agents. The confirmation lists what goes
@@ -257,43 +279,6 @@ each status, plus `attention`; the list shows them on its status filter. Each ag
 runs), how many runs are `running` (queued, dispatched or running), how many are
 `awaitingApproval`, `needsAttention`, and `nextTriggerAt`, the next enabled schedule. Only
 Active agents have a next trigger, because schedules skip other agents.
-
-### Agent Studio
-
-Agent Studio is the full form for an agent. It is the same screen whether you create an
-agent (**Agents → New agent → Set everything myself**, or **Adjust in Agent Studio** from
-Guided setup) or change one (**Edit** on its page). It shows one section at a time; the
-section rail on the left shows what is missing:
-
-1. **Identity**: name and description.
-2. **Instructions**: the instructions, a default task and constraints.
-3. **Model**: the model provider and the model. Under **Advanced**: who manages the model
-   (the harness, or ORBIT with an ORBIT provider, which is a model provider whose API key
-   ORBIT holds). A new agent starts with what fits the harness its runs use, and choosing
-   a provider sets it. A saved agent keeps its value. Claude Code cannot use an ORBIT
-   provider
-   ([Harnesses](harnesses.md#harness-cards)).
-4. **Connectors and skills**: bind connectors to a saved connection and choose the
-   "Allowed capabilities" (see [Connections](connections.md)); attach skills. Under
-   **Advanced**, "Command-line tools": tick the tools the agent runs itself. Ticking a tool
-   limits which workers can take the run: only a worker that has every ticked tool takes
-   it. Agent Studio lists the tools its skills already need.
-5. **Triggers**: schedules, events and webhooks (see [Triggers](#triggers)).
-6. **Autonomy and limits**: autonomy level, "Approval mode", and under "Run limits" the
-   timeout, concurrent runs and runs per hour.
-7. **Access control**: owner team and visibility ([access teams](access-teams.md)). This
-   section appears only with a license that includes access control.
-
-Examples are shown under a field as "For example: ...", never inside it, so an empty field
-is empty.
-
-If you have unsaved changes and try to leave, close the tab or follow a link, Agent Studio
-asks first. Saving does not prompt.
-
-Agent Studio remembers the version you started from and sends it as `expectedVersion`. If
-someone else saved a newer version first, it shows "Someone saved version N while you were
-editing" and the API refuses your save with 409: "this agent changed while you were
-editing". Reload, then make your change again.
 
 ### Harness and placement
 

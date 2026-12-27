@@ -186,10 +186,12 @@ impl Store {
         .await?)
     }
 
-    /// Record that a running or stopping runtime is alive.
+    /// Record that a running or stopping runtime is alive, at most every 15 seconds: it
+    /// counts as silent after a minute, and every replica reports every few seconds.
     pub async fn heartbeat_agent_runtime(&self, runtime_id: Uuid) -> StoreResult<()> {
         sqlx::query(
-            "UPDATE agent_runtimes SET last_heartbeat_at = now(), updated_at = now() WHERE id = $1 AND status IN ('running','stopping')",
+            "UPDATE agent_runtimes SET last_heartbeat_at = now(), updated_at = now() WHERE id = $1 AND status IN ('running','stopping') \
+             AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - interval '15 seconds')",
         )
         .bind(runtime_id)
         .execute(&self.pool)
@@ -535,6 +537,8 @@ impl Store {
                 updated_at = now(),
                 stopped_at = CASE WHEN $2 THEN now() ELSE stopped_at END
             WHERE id = $1 AND status = 'running'
+              -- A restart meanwhile has accounted for this failure.
+              AND failed_execution_id IS DISTINCT FROM $3
             RETURNING *
             "#,
         )

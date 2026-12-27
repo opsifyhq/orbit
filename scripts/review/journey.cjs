@@ -2,13 +2,15 @@
 // API. Every program writes to a log. A journey that fails prints the end of each log, and
 // KEEP_LOGS=1 keeps the files.
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const { mkdtempSync, openSync, readFileSync, readdirSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { basename } = require("node:path");
 const { setTimeout: sleep } = require("node:timers/promises");
 
 const TAIL = 20;
+
+const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 
 // `env` goes to every program, `tries` is how often `until` asks (every 200 ms), and
 // `answers` collects the text of each answer of the API.
@@ -72,4 +74,40 @@ module.exports = ({ api, home, env: common, tries: often = 300, answers }) => {
     return r.body;
   }
   return { children, logs, start, until, request, created };
+};
+
+module.exports.docker = docker;
+// A database of its own on a free port. The answer is the container.
+module.exports.postgres = () =>
+  docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
+module.exports.postgresReady = (db) => {
+  try {
+    return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
+  } catch {
+    return false;
+  }
+};
+// Git's own server program answers a smart HTTP request for a repository under `root`.
+module.exports.gitBackend = (req, res, input, url, root, env) => {
+  const output = execFileSync("git", ["http-backend"], {
+    input,
+    env: {
+      PATH: process.env.PATH,
+      GIT_PROJECT_ROOT: root,
+      GIT_HTTP_EXPORT_ALL: "1",
+      PATH_INFO: url.pathname,
+      REQUEST_METHOD: req.method,
+      QUERY_STRING: url.search.slice(1),
+      CONTENT_TYPE: req.headers["content-type"] ?? "",
+      CONTENT_LENGTH: String(input.length),
+      ...env,
+    },
+  });
+  const split = output.indexOf("\r\n\r\n");
+  for (const line of output.subarray(0, split).toString().split("\r\n")) {
+    const [key, ...value] = line.split(": ");
+    if (key === "Status") res.statusCode = Number(value.join(": ").slice(0, 3));
+    else res.setHeader(key, value.join(": "));
+  }
+  res.end(output.subarray(split + 4));
 };

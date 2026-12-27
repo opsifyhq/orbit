@@ -503,7 +503,7 @@ pub struct TeamAutonomyElevation {
 }
 
 /// The part of an autonomy spec that decides what may run without a human: the level and
-/// the approval mode. Ordered by strictness through [`AutonomyPolicy::is_at_least_as_strict_as`].
+/// the approval mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutonomyPolicy {

@@ -111,6 +111,11 @@ an older worker does not offer the tool. Upgrade the control plane first.
   starting point of guided setup grants it when the chosen connection allows it (added on
   26 December 2026, after this record was accepted).
 
+**Changed on 26 December 2026.** After a push or a change request whose answer did not
+arrive, the run makes no further one; a person checks the code host. "Finishes with the three
+tools" holds only after a commit that failed. A base branch that moves while the review waits
+stops the delivery and leaves the approval unspent.
+
 ## Verification
 
 Contract tests for both proposal versions. Broker tests with real Git and a real push

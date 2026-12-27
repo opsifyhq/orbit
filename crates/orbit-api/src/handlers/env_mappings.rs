@@ -11,9 +11,10 @@ use orbit_security::{AuthContext, Permission};
 use orbit_store::EnvMapping;
 
 use crate::audit;
-use crate::error::ApiError;
+use crate::dto::EnvMappingView;
+use crate::error::{ApiError, Found};
 use crate::paging::{Page, PageQuery};
-use crate::patch::{merge_patch, parse_patch};
+use crate::patch::{merge_patch, parse_patch, refuse_stale};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
@@ -24,6 +25,10 @@ pub struct EnvMappingRequest {
     pub description: String,
     #[serde(default)]
     pub mappings: serde_json::Value,
+    /// PATCH only: the item's `updatedAt` as the client read it. When it changed since, the
+    /// update is refused with 409 instead of overwriting the other change.
+    #[serde(default)]
+    pub expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 fn validated(body: &EnvMappingRequest) -> Result<(String, String, serde_json::Value), ApiError> {
@@ -159,17 +164,16 @@ pub(super) async fn validate_references(
         }
         if let Some(value) = item.get("connectionId").and_then(|v| v.as_str()) {
             let usable = match Uuid::parse_str(value) {
-                Ok(id) => match state.store.get_connection(auth.org_id, id).await {
-                    Ok(connection) => access
-                        .require_use(
-                            "connection",
+                Ok(id) => {
+                    let connection = state.store.get_connection(auth.org_id, id).await;
+                    connection.found()?.is_some_and(|connection| {
+                        access.can_use(
                             connection.owner_user_id,
                             connection.owner_team_id,
                             &connection.visibility,
                         )
-                        .is_ok(),
-                    Err(_) => false,
-                },
+                    })
+                }
                 Err(_) => false,
             };
             if !usable {
@@ -211,28 +215,31 @@ pub(super) async fn validate_references(
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/env-mappings", tag = "env-mappings", params(PageQuery), responses((status = 200, body = Page<EnvMapping>)))]
+#[utoipa::path(get, path = "/api/v1/env-mappings", tag = "env-mappings", params(PageQuery), responses((status = 200, body = Page<EnvMappingView>)))]
 pub async fn list(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(query): Query<PageQuery>,
-) -> Result<Json<Page<EnvMapping>>, ApiError> {
+) -> Result<Json<Page<EnvMappingView>>, ApiError> {
     auth.require(Permission::SettingsRead)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let mappings = state
         .store
         .list_env_mappings(auth.org_id, Some(&access.store_access()))
-        .await?;
+        .await?
+        .into_iter()
+        .map(|mapping| EnvMappingView::for_caller(mapping, &access))
+        .collect();
     Ok(Json(Page::from_vec(mappings, &query, 100)?))
 }
 
-#[utoipa::path(post, path = "/api/v1/env-mappings", tag = "env-mappings", params(crate::handlers::sharing::NewItemAccess), request_body = EnvMappingRequest, responses((status = 201, body = EnvMapping)))]
+#[utoipa::path(post, path = "/api/v1/env-mappings", tag = "env-mappings", params(crate::handlers::sharing::NewItemAccess), request_body = EnvMappingRequest, responses((status = 201, body = EnvMappingView)))]
 pub async fn create(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     new_access: crate::handlers::sharing::NewItemAccess,
     crate::extract::ApiJson(body): crate::extract::ApiJson<EnvMappingRequest>,
-) -> Result<(StatusCode, Json<EnvMapping>), ApiError> {
+) -> Result<(StatusCode, Json<EnvMappingView>), ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let new_access = new_access.checked(&state, &auth).await?;
     let (name, description, mappings) = validated(&body)?;
@@ -263,16 +270,27 @@ pub async fn create(
         new_access.audited(serde_json::json!({ "name": mapping.name })),
     )
     .await;
-    Ok((StatusCode::CREATED, Json(mapping)))
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(EnvMappingView::for_caller(mapping, &access)),
+    ))
 }
 
-#[utoipa::path(patch, path = "/api/v1/env-mappings/{mapping_id}", tag = "env-mappings", request_body = EnvMappingRequest, responses((status = 200, body = EnvMapping)))]
+crate::handlers::partial_body!(
+    /// The PATCH body of a variable set, for the OpenAPI document only: the fields of
+    /// [`EnvMappingRequest`], none required (one left out keeps its stored value).
+    UpdateEnvMappingRequest,
+    EnvMappingRequest
+);
+
+#[utoipa::path(patch, path = "/api/v1/env-mappings/{mapping_id}", tag = "env-mappings", request_body(content = inline(UpdateEnvMappingRequest), description = "Any fields of the variable set to change"), responses((status = 200, body = EnvMappingView)))]
 pub async fn update(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(mapping_id): Path<Uuid>,
     crate::extract::ApiJson(patch): crate::extract::ApiJson<serde_json::Value>,
-) -> Result<Json<EnvMapping>, ApiError> {
+) -> Result<Json<EnvMappingView>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let existing = state.store.get_env_mapping(auth.org_id, mapping_id).await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
@@ -289,19 +307,17 @@ pub async fn update(
             "mappings": existing.mappings,
         }),
         patch,
-        &[],
+        &["expectedUpdatedAt"],
     )?;
     let mut body: EnvMappingRequest = parse_patch(merged)?;
+    refuse_stale(
+        body.expected_updated_at,
+        existing.updated_at,
+        "variable set",
+    )?;
     preserve_values(&existing.mappings, &mut body.mappings);
     let (name, description, mappings) = validated(&body)?;
-    validate_references(
-        &state,
-        &auth,
-        "mappings",
-        &mappings,
-        &serde_json::Value::Null,
-    )
-    .await?;
+    validate_references(&state, &auth, "mappings", &mappings, &existing.mappings).await?;
     let mapping = state
         .store
         .update_env_mapping(auth.org_id, mapping_id, &name, &description, &mappings)
@@ -315,7 +331,7 @@ pub async fn update(
         serde_json::json!({ "name": mapping.name }),
     )
     .await;
-    Ok(Json(mapping))
+    Ok(Json(EnvMappingView::for_caller(mapping, &access)))
 }
 
 #[utoipa::path(delete, path = "/api/v1/env-mappings/{mapping_id}", tag = "env-mappings", responses((status = 204), (status = 409, description = "Refused while agent teams or worker setups use the mapping; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]

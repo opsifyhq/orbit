@@ -430,6 +430,22 @@ pub async fn not_found_fallback() -> ApiError {
     ApiError::not_found("no such route")
 }
 
+/// Tells a row that is not there apart from a storage failure, which is never the answer
+/// "it does not exist".
+pub(crate) trait Found<T> {
+    fn found(self) -> Result<Option<T>, ApiError>;
+}
+
+impl<T> Found<T> for orbit_store::StoreResult<T> {
+    fn found(self) -> Result<Option<T>, ApiError> {
+        match self {
+            Ok(row) => Ok(Some(row)),
+            Err(orbit_store::StoreError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod transient_tests {
     use super::*;

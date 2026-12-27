@@ -146,7 +146,14 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(role)))
 }
 
-#[utoipa::path(patch, path = "/api/v1/roles/{role_id}", tag = "roles", request_body = RoleRequest, responses((status = 200, body = CustomRole)))]
+crate::handlers::partial_body!(
+    /// The PATCH body of a role, for the OpenAPI document only: the fields of
+    /// [`RoleRequest`], none required (one left out keeps its stored value).
+    UpdateRoleRequest,
+    RoleRequest
+);
+
+#[utoipa::path(patch, path = "/api/v1/roles/{role_id}", tag = "roles", request_body(content = inline(UpdateRoleRequest), description = "The name or permissions to change"), responses((status = 200, body = CustomRole)))]
 pub async fn update(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,

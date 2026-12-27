@@ -69,8 +69,8 @@ impl Store {
             return Err(StoreError::Invalid("invalid GitHub write intent".into()));
         }
         let mut tx = self.pool.begin().await?;
-        let active: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM executions WHERE id=$1 AND org_id=$2 AND serving_token(worker_token_id, contract_worker_token_id)=$3
+        let scope: Option<Uuid> = sqlx::query_scalar(
+            "SELECT coalesce(team_run_id, id) FROM executions WHERE id=$1 AND org_id=$2 AND serving_token(worker_token_id, contract_worker_token_id)=$3
               AND started_at=$4 AND NOT cancel_requested
               AND status IN ('running','awaiting_approval') FOR UPDATE",
         )
@@ -80,8 +80,20 @@ impl Store {
         .bind(intent.dispatched_at)
         .fetch_optional(&mut *tx)
         .await?;
-        if active.is_none() {
+        let Some(scope) = scope else {
             return Err(StoreError::Conflict("stale dispatch".into()));
+        };
+        // The lock the start marker of a write takes, so that a write which may not start
+        // is refused here and leaves no receipt that nothing will ever confirm.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('github:' || $1::text,0))")
+            .bind(scope)
+            .execute(&mut *tx)
+            .await?;
+        // Another write of this run that started and has no confirmation.
+        if crate::team_queue::github_write_state(&mut *tx, scope).await? == Some(true) {
+            return Err(StoreError::Conflict(
+                "an earlier write of this run has no confirmed result".into(),
+            ));
         }
         if let Some(approval) = intent.approval_id {
             // Only a decision consumed for exactly this proposal covers the write.

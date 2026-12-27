@@ -1,3 +1,17 @@
+//! Image checks against a registry. No setting or capability uses them yet
+//! (docs/architecture/runtime-contract.md, "Not connected yet").
+//!
+//! Rules a caller must keep:
+//! - Only a configured HTTPS origin and repository may give manifest data. Reads are bounded,
+//!   follow no redirects and discover nothing. Of the blobs only the image configuration is
+//!   read, never a layer, and its bytes are not returned.
+//! - Bind the runtime repository to the registry repository explicitly, with any mirror.
+//!   Accept only a runtime digest that names exactly that repository.
+//! - An index needs one platform match. A single manifest has no verified platform until its
+//!   image configuration is checked. What is missing or unreadable stays unverified.
+//! - An opaque runtime image ID proves nothing about a manifest. Compare known manifest
+//!   digests with a trusted baseline for the same repository and platform. Do not derive a
+//!   version order or permission to deploy from it.
 use orbit_contracts::image_policy::digest;
 use orbit_security::{
     check_outbound_url, client_builder_with_custom_ca, guard_client_builder, OutboundPolicy,

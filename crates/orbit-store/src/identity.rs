@@ -36,6 +36,16 @@ pub(crate) async fn keep_an_active_owner(
     Ok(())
 }
 
+/// What a sign-in changed in the users table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OidcWrite {
+    /// The identity was known.
+    None,
+    /// It was bound to a person somebody had added before.
+    Linked,
+    Created,
+}
+
 impl Store {
     // ---------------------------------------------------------------- organizations
 
@@ -196,6 +206,7 @@ impl Store {
     /// when that user has no OIDC identity yet (e.g. invited by an admin) and
     /// `link_by_email` is true. A user already bound to another identity, or a link that the
     /// caller disallowed (unverified email), yields [`StoreError::Conflict`]; nothing changes.
+    /// Without `may_create` an email nobody has is [`StoreError::NotFound`].
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_oidc_user(
         &self,
@@ -206,7 +217,8 @@ impl Store {
         name: Option<&str>,
         default_role: UserRole,
         link_by_email: bool,
-    ) -> StoreResult<User> {
+        may_create: bool,
+    ) -> StoreResult<(User, OidcWrite)> {
         if let Some(user) = self.get_user_by_oidc(issuer, subject).await? {
             return Self::active_oidc_user(user);
         }
@@ -233,7 +245,10 @@ impl Store {
             }
             let linked = sqlx::query_as::<_, User>(
                 r#"
-                UPDATE users SET oidc_issuer = $3, oidc_subject = $4, updated_at = now()
+                UPDATE users SET oidc_issuer = $3, oidc_subject = $4, updated_at = now(),
+                    -- Added without a name, they are listed by email until now.
+                    display_name = CASE WHEN lower(display_name) = lower(email)
+                        THEN coalesce($5, display_name) ELSE display_name END
                 WHERE org_id = $1 AND id = $2 AND oidc_subject IS NULL
                 RETURNING *
                 "#,
@@ -242,11 +257,12 @@ impl Store {
             .bind(existing.id)
             .bind(issuer)
             .bind(subject)
+            .bind(name)
             .fetch_optional(&self.pool)
             .await?;
             // No row: another login bound this user between our read and the update.
             return match linked {
-                Some(user) => Ok(user),
+                Some(user) => Ok((user, OidcWrite::Linked)),
                 None => match self.get_user_by_oidc(issuer, subject).await? {
                     Some(user) => Self::active_oidc_user(user),
                     None => Err(StoreError::Conflict(EMAIL_LINKED_ELSEWHERE.into())),
@@ -254,6 +270,9 @@ impl Store {
             };
         }
 
+        if !may_create {
+            return Err(StoreError::NotFound("user".into()));
+        }
         let inserted = sqlx::query_as::<_, User>(
             r#"
             INSERT INTO users (id, org_id, email, display_name, role, oidc_issuer, oidc_subject)
@@ -272,7 +291,7 @@ impl Store {
         .await
         .map_err(StoreError::from);
         match inserted {
-            Ok(user) => Ok(user),
+            Ok(user) => Ok((user, OidcWrite::Created)),
             // A concurrent first login for the same identity won the race: use its row.
             // The unique violation is reported after the other insert commits, but a
             // separate pool connection can briefly take a snapshot before that row is
@@ -294,11 +313,11 @@ impl Store {
         }
     }
 
-    fn active_oidc_user(user: User) -> StoreResult<User> {
+    fn active_oidc_user(user: User) -> StoreResult<(User, OidcWrite)> {
         if user.status != "active" {
             return Err(StoreError::Invalid("user is disabled".into()));
         }
-        Ok(user)
+        Ok((user, OidcWrite::None))
     }
 
     pub async fn list_users(&self, org_id: Uuid) -> StoreResult<Vec<User>> {
@@ -379,7 +398,7 @@ impl Store {
             r#"
             INSERT INTO api_tokens (id, org_id, user_id, name, token_prefix, token_hash, scopes, expires_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            RETURNING *
+            RETURNING *, (SELECT email FROM users WHERE users.id = user_id) AS user_email
             "#,
         )
         .bind(new_id())
@@ -398,9 +417,12 @@ impl Store {
     pub async fn find_api_token_by_hash(
         &self,
         token_hash: &str,
-    ) -> StoreResult<Option<ApiTokenRecord>> {
-        Ok(sqlx::query_as::<_, ApiTokenRecord>(
-            "SELECT * FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL",
+    ) -> StoreResult<Option<crate::ApiTokenOwner>> {
+        Ok(sqlx::query_as::<_, crate::ApiTokenOwner>(
+            "SELECT t.*, u.email AS user_email, u.role AS user_role, u.status AS user_status, \
+                    u.display_name AS user_display_name \
+             FROM api_tokens t JOIN users u ON u.id = t.user_id AND u.org_id = t.org_id \
+             WHERE t.token_hash = $1 AND t.revoked_at IS NULL",
         )
         .bind(token_hash)
         .fetch_optional(&self.pool)
@@ -429,8 +451,9 @@ impl Store {
         only_user: Option<Uuid>,
     ) -> StoreResult<Vec<ApiTokenView>> {
         let records = sqlx::query_as::<_, ApiTokenRecord>(
-            "SELECT * FROM api_tokens WHERE org_id = $1 AND ($2::uuid IS NULL OR user_id = $2) \
-             ORDER BY created_at DESC",
+            "SELECT t.*, u.email AS user_email FROM api_tokens t JOIN users u ON u.id = t.user_id \
+             WHERE t.org_id = $1 AND ($2::uuid IS NULL OR t.user_id = $2) \
+             ORDER BY t.created_at DESC",
         )
         .bind(org_id)
         .bind(only_user)
@@ -446,20 +469,40 @@ impl Store {
         org_id: Uuid,
         token_id: Uuid,
         only_user: Option<Uuid>,
-    ) -> StoreResult<()> {
-        let result = sqlx::query(
+    ) -> StoreResult<ApiTokenView> {
+        sqlx::query_as::<_, ApiTokenRecord>(
             "UPDATE api_tokens SET revoked_at = now() WHERE org_id = $1 AND id = $2 \
-             AND revoked_at IS NULL AND ($3::uuid IS NULL OR user_id = $3)",
+             AND revoked_at IS NULL AND ($3::uuid IS NULL OR user_id = $3) \
+             RETURNING *, (SELECT email FROM users WHERE users.id = user_id) AS user_email",
         )
         .bind(org_id)
         .bind(token_id)
         .bind(only_user)
-        .execute(&self.pool)
-        .await?;
-        if result.rows_affected() == 0 {
-            return Err(StoreError::NotFound("api token".into()));
-        }
-        Ok(())
+        .fetch_optional(&self.pool)
+        .await?
+        .map(Into::into)
+        .ok_or_else(|| StoreError::NotFound("api token".into()))
+    }
+
+    /// Whether what a request was let in with still holds: the user is active and the
+    /// API token, if it was one, neither revoked nor expired. For a response that goes on
+    /// after its request was checked (an event stream).
+    pub async fn sign_in_holds(
+        &self,
+        org_id: Uuid,
+        user_id: Uuid,
+        token_id: Option<Uuid>,
+    ) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE org_id = $1 AND id = $2 AND status = 'active') \
+             AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM api_tokens WHERE id = $3 \
+                 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())))",
+        )
+        .bind(org_id)
+        .bind(user_id)
+        .bind(token_id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 }
 

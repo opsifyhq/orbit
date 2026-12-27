@@ -38,7 +38,7 @@ Agent Team ──ordered agents───────────────┘
     [decision 0015](../decisions/0015-team-workflows.md). A step with outcomes reports
     one through the broker's `report_outcome` tool or, as before, in the last
     `OUTCOME:` line of its answer; the tool wins, and the step records which one routed
-    it (`reportedVia`). A step whose execution failed has no outcome, whatever it
+    it (`reportedVia`: `tool`, `text`, or `operator` when a person chose the outcome). A step whose execution failed has no outcome, whatever it
     reported.
 - **Where the code lives**: the run definition, step starts and the run state machine
   are in `crates/orbit-api/src/team_runs.rs`. The HTTP handlers
@@ -269,9 +269,7 @@ time budget and throttling only against the stand-ins.
 - **Throttling.** `429`, or `403` with a spent limit, stops the poll after one request.
   `Retry-After` is honoured; without it the default wait applies.
 
-The per-team advisory lock is derived from the whole team id. Only its first half was
-used before, which is the creation time of a version 7 id, so two teams created in the
-same millisecond shared a lock and one was skipped while the other was polled (#699).
+The per-team advisory lock is derived from the whole team id.
 
 ### Source claims
 
@@ -307,130 +305,9 @@ The start is refused in the database, for the Run button, the API and auto-run a
   now names another connection, the item becomes `ambiguous`.
 - **Bounds.** A failed read or write is tried again after 1, 5, 30 and 120 minutes,
   with one read per check. The next failure makes the item `ambiguous`.
-- **Ownership.** One team of an organization at a time can hold an unfinished source
-  item (`pending`, `running` or `failed`) for an issue, whatever connection or
-  credential reaches it (#700). The item carries an owner key made of the
-  organization, the code host instance, the repository's stable id and the issue
-  number (`orbit_domain::work::ownership_key`), and a unique index over that key
-  decides. The first team to store its item owns the issue; another team neither
-  queues it nor writes labels, also when the ready label reappears. Replicas of one
-  team are serialized by the team lock.
-  - The id comes from the source: `project_id` of a GitLab issue record, and one read
-    of the repository per poll on GitHub, made only when an issue is about to be
-    claimed. A path is never used in its place, because a path cannot tell a renamed
-    repository from another one. An issue whose repository id is unknown is not
-    claimed, and `lastPollError` names it.
-  - Organizations do not share ownership, and neither do separate ORBIT
-    installations: each sees only its own queue. Between them the claim label is the
-    only signal. An issue that is listed with the claim label already on it, and that
-    no team of this organization holds, is not claimed and not written to;
-    `lastPollError` says so without naming anyone. Two organizations or installations
-    that read the same issue in the same moment can still both claim it. Use
-    different claim labels, or one organization per repository, where that matters.
-    The same holds when someone removes the claim label at the code host: the other
-    organization then claims the issue under its own key, and the first one's item
-    is not touched and not shown to it.
-  - The instance in the key is the origin of the connection's `baseUrl`. Connections
-    that reach one instance under two addresses that ORBIT does not know to be the
-    same (an in-cluster service name next to the ingress host, for example) get two
-    keys. For GitLab the declared key below still gives the issue one owner. For
-    GitHub Enterprise the claim label is the remaining protection at poll time.
-    Give every connection to one instance the same `baseUrl`.
-  - When saving a team, enabled sources in the same organization with overlapping
-    project, repository or group paths and different API addresses require a
-    separate reported host for each instance. ORBIT reads project or group
-    metadata through the approved connections. It refuses matching hosts,
-    unavailable identity or insufficient access. The error omits other team and
-    connection details. Same-address teams can still compete under the claim rule.
-    This check sees saved teams. Simultaneous saves, connection edits and aliases
-    such as a numeric ID alongside a path can escape the path comparison. Keep
-    runtime claim checks enabled and use one address consistently.
-  - Items stored by a release before #700 have no owner key. They keep the earlier
-    rule (one owner per connection and issue), and their claim label keeps other
-    teams away as described above.
-- **Release.** Cancelling an item that never ran gives its claim up at the source
-  (#700). The issue is read, and the claim label is removed only when it is still
-  that item's: the dispatcher confirmed writing it, or an operator confirmed the
-  claim, and neither a run nor an earlier release has taken the label over since.
-  The request names that one label; no other label changes, and the ready labels are
-  not put back. The item records the result as `releaseState`:
-
-  | `releaseState` | Meaning |
-  |---|---|
-  | absent | Nothing to give up: a manual item, an item that has had a run (its labels follow the run's outcome), a claim that was released before, or an item claimed before the upgrade to this release |
-  | `pending` | Not settled yet; tried again when the team's work source is polled, after 1, 5, 30 and 120 minutes |
-  | `released` | The claim label is off the issue, or was not on it |
-  | `kept` | The label stays, or the issue stays with this team; `releaseError` says why |
-
-  The label is kept when the claim was never confirmed (it may be another
-  installation's), when the source refuses the removal or the read, when the work
-  source now uses another connection, or when the attempts run out. It is left alone
-  without an error when another team took the issue in the meantime. The cancellation
-  does not depend on the source: it waits at most five seconds for the release, and
-  whatever is not settled by then stays `pending`. A pending release is taken up by
-  the team's polls only, so it waits while the work source is disabled. A claim that
-  is confirmed after its item was cancelled is released at the next poll. Retrying or
-  requeueing the item forgets the release and does not claim the issue again.
-  A pending item that already had a run keeps its label when it is cancelled, as
-  before.
-- **An attempt that is not resolved keeps the issue.** An item whose last attempt
-  wrote to the code host and is held for a decision (see
-  [Run advancement and recovery](#run-advancement-and-recovery)) still owns its issue when it is
-  cancelled, whatever its status. No other team of the organization queues or claims
-  that issue, the item shows `releaseState: kept` with the reason, and no label is
-  touched. The issue is free again once the attempt is reconciled or the code host
-  shows that it left nothing. An operator's closure does not free it: a closure
-  verifies nothing about the code host. An item that was cancelled before its hold
-  was placed owns the issue from the moment the hold is placed; a team that took the
-  issue in between keeps it.
-
-  An item cannot be made pending again while it is held. A pending item that had an
-  attempt before therefore had that attempt resolved, and gives the issue up when it
-  is cancelled. No claim label is removed then: since the run started, the issue's
-  labels are the run's.
-
-  **Runs without a completion policy are not retained** (decided by the maintainer
-  on 13 December 2026). ORBIT records writes, and can reconcile or verify their
-  absence, only under a policy. A run without one has no write receipts and no
-  recovery path, so nothing could ever resolve a kept claim and the issue would be
-  stranded. Its cancelled item therefore gives the issue up as it always did:
-  nothing is held, another team may take the issue at its next poll, and a write of
-  the cancelled run that arrives afterwards changes neither item. This path does
-  not give the recovery guarantee of verified work: whether the cancelled run left
-  a branch or a pull request is for a person to look at. Use a completion policy
-  where that matters. `a_run_without_a_policy_gives_its_issue_up_when_cancelled`
-  covers the cancel, the late write and the cancel racing another team's poll.
-
-  **One GitLab instance behind two addresses.** The owner key names the instance by
-  the address of the connection, so a GitLab that one connection reaches by its
-  service name and another by its public name would have two keys for one issue.
-  GitLab documents no instance identifier that a project token can read. It does
-  build the links in its answers from the one address it is configured with, so
-  each GitLab item also carries a *declared key*: the host of the issue's `web_url`,
-  the project's id and the issue. One unfinished or held item may have a declared
-  key, whatever address reached it. The poll that finds the issue held that way
-  claims nothing and reports "the GitLab instance reports the same address of its
-  own as one that another connection of this organization reaches".
-
-  - An issue without a usable `web_url` is not claimed: the instance is not
-    identified, and the poll says so.
-  - Two instances that report the same address (both left at a default, or a copy
-    restored from the other) count as one. The second is refused, not merged
-    silently; give each its own external address.
-  - The key keeps the host and not the path: two instances under different paths of
-    one host count as one.
-  - A Geo secondary with its own external address reports another address than its
-    primary and counts as another instance.
-  - This rests on GitLab's behaviour as its documentation implies it. It is shown
-    against stand-ins only; a real instance behind two addresses is part of #762.
-  - Items queued before this rule have no declared key and are not covered until
-    they end. GitHub is unchanged.
-
-  ORBIT knows of a write only for runs under a completion policy. A cancelled item
-  whose earlier run had no policy is not held and gives the issue up as before.
-  Ownership of such an item is looked up when another team's poll finds the issue;
-  it is not part of the owner index, so two items that both existed before this
-  release are left as they are.
+- **Ownership.** One team at a time holds an issue; see [Who owns an issue](#who-owns-an-issue).
+- **Release.** Cancelling an item can give its issue up; see
+  [What cancelling does to the issue](#what-cancelling-does-to-the-issue).
 - **Operator.** `claimState`, `claimAttempts`, `claimNextAt` and `claimError` are on
   every queue item, the queue shows them, and `lastPollError` counts the items that
   wait for a decision. `POST …/queue/{itemId}/claim` with `{"action": "recheck"}`
@@ -443,13 +320,117 @@ The start is refused in the database, for the Run button, the API and auto-run a
   settle at the first poll after the source is back. The state is in PostgreSQL only;
   no event is involved.
 
-Labels are changed by name on both code hosts (#700): GitLab with `add_labels` and
+Labels are changed by name on both code hosts: GitLab with `add_labels` and
 `remove_labels` in one request, GitHub by adding to and deleting from the issue's
 labels, one request each. The list as a whole is never written, so a label somebody
 adds while a claim, a release or an outcome is being written stays. The same holds
-for the outcome labels of a GitHub run without a delivery policy, which were written
-as a list before. This was run against stand-ins that record every request, not
+for the outcome labels of a GitHub run without a delivery policy. This was run against stand-ins that record every request, not
 against GitHub.com or a GitLab instance.
+
+#### Who owns an issue
+
+One team of an organization at a time can hold an unfinished item (`pending`, `running` or
+`failed`) for an issue, whatever connection or credential reaches it. The first team to store
+its item owns the issue. Another team neither queues it nor writes labels, also when the
+ready label comes back. A unique index in the database decides this. Replicas of one team are
+kept apart by the team lock.
+
+The index uses an *owner key* (`orbit_domain::work::ownership_key`): the organization, the
+code host instance, the repository's stable id and the issue number.
+
+- **The repository id** comes from the code host: `project_id` of a GitLab issue, and on
+  GitHub one read of the repository per poll, only when an issue is about to be claimed. A
+  path is never used instead, because it cannot tell a renamed repository from another one.
+  An issue whose repository id is unknown is not claimed; `lastPollError` names it.
+- **The instance** is the origin of the connection's `baseUrl`. Give every connection to one
+  instance the same `baseUrl`. Two addresses that ORBIT does not know to be the same (a
+  service name inside the cluster next to the public name, for example) give two keys. For
+  GitLab the declared key below still gives the issue one owner. For GitHub Enterprise only
+  the claim label then protects it.
+- **Other organizations and installations** are not covered: each sees only its own queue,
+  and the claim label is the only signal between them. An issue that already has the claim
+  label, and that no team of this organization holds, is not claimed and not written to;
+  `lastPollError` says so without naming anyone. Two organizations that read the issue at the
+  same moment can still both claim it. So can another organization after somebody removed the
+  claim label by hand; the first item is then not touched, and the other organization does
+  not see it. Use different claim labels, or one organization per repository, where that
+  matters.
+- **Items from an older release** without an owner key keep the earlier rule, one owner per
+  connection and issue, and their claim label keeps other teams away.
+
+Saving a team adds a check. When enabled sources of the organization have overlapping
+project, repository or group paths and different API addresses, ORBIT reads the project,
+repository or group through the approved connections and requires that each instance reports
+its own host. It refuses equal hosts, an identity it cannot read, and missing access; the
+error names no other team or connection. The check sees saved teams only. Two saves at the
+same moment, a later change of a connection, or a numeric id next to a path can escape it, so
+the check at claim time still counts.
+
+#### One GitLab instance behind two addresses
+
+GitLab documents no instance id that a project token can read, but it builds the links in its
+answers from the one address it is configured with. Each GitLab item therefore also has a
+*declared key*: the host of the issue's `web_url`, the project id and the issue. Only one
+unfinished or held item may have it, whatever address reached the issue. A poll that finds
+the issue held this way claims nothing and says that the instance reports the same address as
+one that another connection of this organization reaches.
+
+| Situation | Result |
+|---|---|
+| The issue has no usable `web_url` | Not claimed; the poll says so |
+| Two instances report the same address (a default, or a restored copy) | They count as one; the second is refused. Give each its own external address |
+| Two instances under different paths of one host | They count as one |
+| A Geo secondary with its own external address | Counts as another instance |
+| An item queued before this rule | Not covered until it ends |
+
+This rests on behaviour that GitLab's documentation implies. It is tested against stand-ins,
+not against a real instance behind two addresses. GitHub has no declared key.
+
+#### What cancelling does to the issue
+
+| The cancelled item | The issue | The claim label |
+|---|---|---|
+| never ran | is given up | is removed when it is still this item's label |
+| ran, and its last attempt is held for a decision | stays with this team (`releaseState: kept`, with the reason) | is not touched |
+| ran, and no attempt is held | is given up | follows the run's outcome (see [Closing the loop](#closing-the-loop)): since the run started, the labels are the run's |
+
+**An item that never ran.** ORBIT reads the issue and removes that one label only when the
+dispatcher confirmed writing it, or an operator confirmed the claim, and no run or earlier
+release has taken it over since. No other label changes, and the ready labels are not put
+back. The cancellation waits at most five seconds for this and does not depend on it. The
+result is `releaseState`:
+
+| `releaseState` | Meaning |
+|---|---|
+| absent | Nothing to give up: a manual item, an item that has had a run, a claim that was released before, or an item claimed before ORBIT kept track of this |
+| `pending` | Not settled yet; tried again when the team's work source is polled, after 1, 5, 30 and 120 minutes. It waits while the work source is disabled |
+| `released` | The claim label is off the issue, or was not on it |
+| `kept` | The label stays, or the issue stays with this team; `releaseError` says why |
+
+The label is kept when the claim was never confirmed (it may be another installation's), when
+the code host refuses the read or the removal, when the work source now uses another
+connection, or when the attempts run out. It is left alone without an error when another team
+took the issue in the meantime. A claim that is confirmed after the item was cancelled is
+released at the next poll. Retry or requeue forgets the release and does not claim the issue
+again.
+
+**A held attempt.** An attempt that wrote to the code host and is held for a decision (see
+[Run advancement and recovery](#run-advancement-and-recovery)) keeps the issue, whatever the
+item's status. No other team of the organization queues or claims it. The issue is free again
+once the attempt is reconciled or the code host shows that it left nothing. An operator's
+closure does not free it, because a closure verifies nothing. When the hold is placed after
+the cancellation, the item owns the issue from that moment; a team that took the issue in
+between keeps it. An item cannot be made pending again while it is held.
+
+The unique index does not cover a cancelled item with a held attempt. ORBIT looks for one
+when a poll finds the issue. Two items that both existed before that rule are left as they
+are.
+
+**A run without a completion policy.** ORBIT records and can check writes only under a
+policy. Without one nothing could ever resolve a kept claim, so the issue is given up and
+another team may take it at its next poll. A late write of the cancelled run changes neither
+item. Whether the run left a branch or a pull request is for a person to look at. Use a
+completion policy where that matters.
 
 ### Repository scope of queue items
 
@@ -471,64 +452,62 @@ team's own repositories, the same rule as `POST …/runs` (#384):
 
 ### Declaring the expected result
 
-An enabled GitHub or GitLab work source can record an optional
-`completionPolicy` for each new queue run.
-[ADR 0019](../decisions/0019-github-completion.md) gives both supported goals
-and their evidence requirements. Required check IDs select worker checks. The
-policy does not change permissions or how the run itself ends.
+An enabled GitHub or GitLab work source can have a `completionPolicy`: what must exist at the
+code host before a run counts as done. [ADR 0019](../decisions/0019-github-completion.md)
+describes the two goals and the evidence for each. Required check IDs select the checks the
+worker runs. The policy does not change permissions or how the run itself ends.
 
-A GitHub run stores the policy as a version 1 `completionSnapshot`. A GitLab
-run stores a version 2 `deliveryBinding` with the project id and path GitLab
-returned at start ([ADR 0020](../decisions/0020-shared-delivery-contracts.md)),
-and its start is refused when the project cannot be resolved. The same
-evaluator decides both. GitLab guarantees none of the evidence by default, so a
-finished GitLab policy run has the result `unverified`, never `completed` (see
-[GitLab policy runs](../decisions/0019-github-completion.md#gitlab-policy-runs-695)),
-unless the connection opts in to the
+**The delivery result.** A run with a policy gets a delivery result next to its status:
+`completed`, `incomplete`, `partial`, `validation_failed`, `rejected`, `cancelled`,
+`uncertain`, `pending` or `unverified`. ORBIT decides it once, from its own records of writes,
+checks and reviewer decisions and from the comparison with the code host, and stores it in the
+run's `delivery` field with a reason, the evidence and a next action. The queue item shows the
+same `delivery` and `nextAction`. `GET /api/v1/team-runs/{id}/delivery` returns the comparison
+with the code host.
+
+| Result | What happens to the issue and the item |
+|---|---|
+| `completed` | The done label and the completion comment are written. No other result writes them |
+| The run succeeded but the required pull request is missing | The item does not succeed: it ends `failed`, or is retried when the next row applies |
+| No write was attempted | The item is retried automatically while it has attempts left |
+| A required step was rejected, the run was cancelled, or a write has no confirmed result | The item waits for an operator |
+
+The delivery result section of ADR 0019 has the whole table.
+
+**On GitLab** a finished run gets the result `unverified`, never `completed`, because GitLab
+guarantees none of the evidence by default
+([GitLab policy runs](../decisions/0019-github-completion.md#gitlab-policy-runs-695)). The
+exception is a connection that opts in to the
 [qualified project profile](../decisions/0020-shared-delivery-contracts.md#opt-in-gitlab-project-qualification-762).
-Its worker check receipts are bound to the attempt, the instance and the
-project id (#696) and are listed in the result; they count once the delivered
-commit is read from GitLab (#698).
+The start is refused when ORBIT cannot resolve the project. Check results are bound to the
+attempt, the instance and the project id, and count once ORBIT has read the delivered commit
+from GitLab.
 
-With a policy, the run gets a **delivery result** next to its status:
-`completed`, `incomplete`, `partial`, `validation_failed`, `rejected`,
-`cancelled`, `uncertain`, `pending` or, on a code host whose delivery cannot be
-verified yet, `unverified`. It is decided once from control-plane
-records (write receipts, check receipts, reviewer decisions and the comparison
-with GitHub at `GET /api/v1/team-runs/{id}/delivery`) and stored in the run's
-`delivery` field with a reason, the evidence for each requirement and a next
-action. The queue item shows the same `delivery` and `nextAction`.
+**How it is stored.** A GitHub run stores the policy as a version 1 `completionSnapshot`. A
+GitLab run stores a version 2 `deliveryBinding` with the project id and path GitLab returned at
+the start ([ADR 0020](../decisions/0020-shared-delivery-contracts.md)). One evaluator decides
+both.
 
-Only `completed` writes the done label and the completion comment. A run that
-ended `succeeded` without the required pull request closes its item as
-`failed`. Only work that never attempted a write is retried automatically. A
-rejected required step, a cancelled run and a write without a confirmed result
-wait for an operator. See the delivery result section of the ADR for the table.
+**Writing the result to the issue.** The queue item closes on the delivery result. After that
+ORBIT reads the issue, posts the comment unless its own comment is already there, and adds and
+removes only the work source's own labels. Only a `completed` result has a comment. Each
+operation is `pending`, `synchronized`, `failed` or `needs_review` at
+`GET /api/v1/team-runs/{id}/issue-sync`; the queue item shows the worst as `syncState`. Failed
+attempts repeat after 1, 5, 30 and 120 minutes and then stop.
+`POST /api/v1/team-runs/{id}/issue-sync/retry` writes what is outstanding and starts no run.
 
-With a policy, the labels and the comment are recorded operations of their own
-(#662), on GitHub and on GitLab (#701). The queue item closes on the delivery
-result. ORBIT then reads the issue, posts the comment unless its own comment
-with the hidden marker exists, and adds and removes only the work source's own
-labels. Each operation is `pending`, `synchronized`, `failed` or
-`needs_review` at `GET /api/v1/team-runs/{id}/issue-sync`, and the queue item
-shows the worst as `syncState`. Attempts repeat after 1, 5, 30 and 120 minutes
-and then stop. `POST /api/v1/team-runs/{id}/issue-sync/retry` writes what is
-outstanding and starts no run.
+ORBIT recognises its comment by a hidden marker and by the account that wrote it. A copy by
+somebody else, a duplicate, or a marked comment it cannot attribute sets `hold` on the
+operation and waits for a person; ORBIT never answers it with a second comment. Each operation
+belongs to the code host and instance it was planned for. See "Issue synchronization" and
+"Issue synchronization on both code hosts" in ADR 0019.
 
-A comment that carries the marker counts as ORBIT's only when an account the
-comment was sent as wrote it. A copy by somebody else, a duplicate, or a
-marked comment that cannot be attributed sets `hold` on the operation and
-waits for a person; it is never answered with a second comment. An operation
-is tied to the code host and the instance it was planned for. On GitLab only
-the labels operation is planned unless the result is `completed`, which needs the
-qualified project profile. A team without a policy has no such operations: its
-issue is updated in one pass when the run ends. See "Issue synchronization" and "Issue
-synchronization on both code hosts" in the ADR.
+A team without a policy has none of this: its issue is updated in one pass when the run ends.
 
 ## Closing the loop
 
-When a team run terminates (`team_runs::advance`), the outcome is mirrored to the source
-issue through the connector:
+After a team run has ended, a separate loop (`team_outcomes`) mirrors the outcome to the
+source issue through the connector:
 
 | Outcome | Labels | Comment |
 |---|---|---|
@@ -546,10 +525,12 @@ despite an optional refusal. This rule assumes an issue-to-PR task. ORBIT
 cannot infer whether a refused shell command was optional on a no-PR task.
 
 The worker records the URL from a successful GitHub `pulls.create` response.
-Completion comments include each verified GitHub.com link for the source
-repository once, even if the final summary omits it. Links in the summary,
-other runs and unconfirmed operations do not supply links. Older workers
-and custom domains can produce a completion comment without a PR URL.
+Completion comments include each verified pull request link of the source repository once,
+even if the final summary omits it. The link must be on the connection's own GitHub:
+github.com, or its GitHub Enterprise Server. Links in the summary, other runs and unconfirmed
+operations do not supply links. A link of another form than
+`<instance>/<owner>/<repo>/pull/<number>`, or a write of an older worker that reported no
+link, gives a comment without one.
 
 The queue item records `succeeded`, `failed` or `cancelled` accordingly, and failures
 respect `maxAttempts`. A run is never retried automatically when one of its executions was
@@ -601,9 +582,13 @@ bounded:
   item's link to it are written together, so such an item never has a run somewhere.
 - **Outcomes.** The team-run loop only ends a run (`team_runs.outcome_due_at`). A loop of
   its own, also every 2 seconds, then decides the delivery, updates the source issue and
-  closes the queue item, and tries again until that is settled. So the item of a run that
-  just ended can still say `running` for a few seconds, or longer while the code host does
-  not answer.
+  closes the queue item. So the item of a run that just ended can still say `running` for a
+  few seconds. While the code host does not answer, the item stays `running` and the loop
+  tries again, for at most one hour after the run ended. Then the item is closed with the
+  run's result and the issue is left as it is; the API log says "giving up on outcome side
+  effects". Correct the labels by hand in that case. When the connection is gone, or its
+  owner lost access to it, the issue is left at once. With a completion policy the issue is
+  updated separately, and `syncState` shows what is outstanding.
 - **Cancel during a step start.** Cancelling a run (or its queue item, or deleting the
   team) asks the run's live executions to stop again after the run is marked cancelled.
   A step start checks the run again after creating its execution and, if the run ended

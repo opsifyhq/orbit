@@ -83,32 +83,33 @@ pub fn execution_key(work: &WorkItem, run: i64) -> String {
 /// queued. In that order, so that a replica that was away renews its own leases
 /// before anything treats them as lost. Safe on every replica.
 ///
-/// Lost leases are not taken back in a pass that could not follow everything: an attempt
-/// that started a run and then loses its lease becomes `uncertain`, and that must come
-/// from a holder that is gone, not from a read that failed here.
+/// An attempt that started a run and then loses its lease becomes `uncertain`, and that
+/// must come from a holder that is gone, not from a read that failed here. So such an
+/// attempt is not taken back by a pass that did not follow it. One that started nothing
+/// always is.
 pub async fn tick(state: &AppState) -> anyhow::Result<()> {
     let mut pass = Pass::default();
     let attempted = state.store.list_attempted_work(FOLLOW_LIMIT).await?;
-    let mut followed_all = (attempted.len() as i64) < FOLLOW_LIMIT;
+    let mut read_all = (attempted.len() as i64) < FOLLOW_LIMIT;
+    let mut unfollowed = Vec::new();
     for attempted in attempted {
         let work_id = attempted.item.id;
         if let Err(error) = follow(state, &attempted, &mut pass).await {
-            followed_all = false;
+            unfollowed.push(work_id);
             tracing::warn!(%work_id, %error, "following work failed");
         }
     }
     // Before leases that ran out are taken back: a replica that was away renews its own first.
     if let Err(error) = state.store.renew_work(&pass.renewals, LEASE_SECONDS).await {
-        followed_all = false;
+        read_all = false;
         tracing::warn!(%error, "renewing the leases of followed work failed");
     }
-    if followed_all {
-        let lost = state.store.recover_lost_work(None).await?;
-        if lost > 0 {
-            tracing::info!(lost, "work recovered from the ledger");
-        }
-    } else {
-        tracing::warn!("lost work is not taken back: not all attempted work could be followed");
+    let lost = state
+        .store
+        .recover_lost_work(None, read_all.then_some(unfollowed.as_slice()))
+        .await?;
+    if lost > 0 {
+        tracing::info!(lost, "work recovered from the ledger");
     }
     let due = state.store.queue_due_work(None).await?;
     if due > 0 {
@@ -260,6 +261,28 @@ struct Pass {
     enqueued: bool,
     /// The attempts that go on. Their leases are renewed together after the pass.
     renewals: Vec<Fence>,
+    /// What [`stop_reason`] said, by the authority it was asked for: many runs share one.
+    stopped: std::collections::HashMap<String, Option<&'static str>>,
+}
+
+impl Pass {
+    /// [`stop_reason`], asked once per authority in a pass.
+    async fn stop_reason(
+        &mut self,
+        state: &AppState,
+        org_id: Uuid,
+        authority: &orbit_contracts::work_contract::Authority,
+    ) -> anyhow::Result<Option<&'static str>> {
+        let key = format!("{org_id} {}", serde_json::to_string(authority)?);
+        if let Some(known) = self.stopped.get(&key) {
+            return Ok(*known);
+        }
+        let reason = stop_reason(state, org_id, authority)
+            .await
+            .map_err(|error| anyhow::anyhow!(error.message))?;
+        self.stopped.insert(key, reason);
+        Ok(reason)
+    }
 }
 
 async fn follow(
@@ -302,10 +325,7 @@ async fn follow(
                 .and_then(|value| admit(value, &Support::of_this_build()).ok())
                 .map(|contract| contract.authority);
             if let Some(authority) = authority {
-                if let Some(reason) = stop_reason(state, work.org_id, &authority)
-                    .await
-                    .map_err(|error| anyhow::anyhow!(error.message))?
-                {
+                if let Some(reason) = pass.stop_reason(state, work.org_id, &authority).await? {
                     match state
                         .store
                         .cancel_work(work.org_id, work.id, Some(reason), Some(HOLDER))
@@ -366,10 +386,7 @@ async fn follow(
                 .and_then(|value| admit(value, &Support::of_this_build()).ok())
                 .map(|contract| contract.authority);
             if let Some(authority) = authority {
-                if let Some(stopped) = stop_reason(state, work.org_id, &authority)
-                    .await
-                    .map_err(|error| anyhow::anyhow!(error.message))?
-                {
+                if let Some(stopped) = pass.stop_reason(state, work.org_id, &authority).await? {
                     end(
                         state,
                         fence,
@@ -475,9 +492,8 @@ async fn follow_team(
         .and_then(|value| admit(value, &Support::of_this_build()).ok());
     let stopped = match &contract {
         Some(contract) if !work.cancel_requested => {
-            stop_reason(state, work.org_id, &contract.authority)
-                .await
-                .map_err(|error| anyhow::anyhow!(error.message))?
+            pass.stop_reason(state, work.org_id, &contract.authority)
+                .await?
         }
         _ => None,
     };
@@ -1042,12 +1058,8 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
                 .await,
         )
     };
-    let harness_kind = match spec.harness.as_ref().map(|harness| harness.kind) {
-        Some(kind) => kind,
-        None => match state.default_harness().await? {
-            Some(kind) => kind,
-            None => return Ok(wait("no harness is configured".into()).await?),
-        },
+    let Some(harness_kind) = state.resolve_harness(None, &spec).await? else {
+        return Ok(wait("no harness is configured".into()).await?);
     };
     let placement = spec
         .harness

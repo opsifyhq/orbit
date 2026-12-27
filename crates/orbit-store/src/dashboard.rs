@@ -1,22 +1,9 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::access::{binds, ResourceAccess};
+use crate::access::{binds, visible, ResourceAccess};
 use crate::models::{DashboardCounters, DashboardSummary, ExecutionRecord};
 use crate::{Store, StoreResult};
-
-/// Standard visibility predicate (see `access::binds`) for rows aliased `alias`.
-/// Expects `$2..$5` = privileged, user id, team ids, team isolation.
-pub(crate) fn visible(alias: &str) -> String {
-    format!(
-        "($2::bool OR {a}.owner_user_id = $3 \
-           OR CASE WHEN $5::bool AND {a}.owner_team_id IS NOT NULL \
-                THEN {a}.owner_team_id = ANY($4) \
-                ELSE {a}.visibility = 'org' \
-                     OR ({a}.visibility = 'team' AND {a}.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = {a}.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)",
-        a = alias
-    )
-}
 
 impl Store {
     /// Dashboard counts and recent executions, restricted to what `access` can see
@@ -27,7 +14,7 @@ impl Store {
         access: Option<&ResourceAccess>,
     ) -> StoreResult<DashboardSummary> {
         let (privileged, user_id, team_ids, isolation) = binds(access);
-        let agent_ok = visible("a");
+        let agent_ok = visible("a", 2);
 
         let (total_agents, active_agents, paused_agents, draft_agents): (i64, i64, i64, i64) =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -65,7 +52,7 @@ impl Store {
             .fetch_one(&self.pool)
             .await?;
 
-        let connection_ok = visible("c");
+        let connection_ok = visible("c", 2);
         let total_connections: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM connections c WHERE c.org_id = $1 AND c.status = 'active' AND {connection_ok}"
         )))
@@ -79,9 +66,9 @@ impl Store {
 
         // As the trigger list: the caller must see the trigger and what it runs, since a
         // spec-managed or API-created trigger does not follow its agent's or team's access.
-        let trigger_ok = visible("t");
-        let target_agent_ok = visible("ta");
-        let target_team_ok = visible("tg");
+        let trigger_ok = visible("t", 2);
+        let target_agent_ok = visible("ta", 2);
+        let target_team_ok = visible("tg", 2);
         let enabled_triggers: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT COUNT(*) FROM triggers t
@@ -170,7 +157,7 @@ impl Store {
         access: Option<&ResourceAccess>,
     ) -> StoreResult<DashboardCounters> {
         let (privileged, user_id, team_ids, isolation) = binds(access);
-        let agent_ok = visible("a");
+        let agent_ok = visible("a", 2);
         let (running_executions, queued_executions, waiting_executions, pending_approvals): (
             i64,
             i64,
@@ -221,7 +208,7 @@ impl Store {
         access: Option<&ResourceAccess>,
     ) -> StoreResult<serde_json::Value> {
         let (privileged, user_id, team_ids, isolation) = binds(access);
-        let agent_ok = visible("a");
+        let agent_ok = visible("a", 2);
         let rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT to_char(date_trunc('day', e.created_at), 'YYYY-MM-DD') AS day, COUNT(*)

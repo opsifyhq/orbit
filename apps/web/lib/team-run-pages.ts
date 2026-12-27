@@ -5,17 +5,10 @@
  * page is polled (`head`) and merged over the pages loaded earlier.
  */
 
+import { isTerminalStatus } from "./utils.ts";
+
 type RunLike = { id: string; createdAt: string; status: string };
 type PageLike<T extends RunLike> = { items: T[]; nextCursor?: string | null; total: number };
-
-export const TERMINAL_RUN_STATUSES = new Set([
-  "succeeded",
-  "completed",
-  "failed",
-  "cancelled",
-  "timed_out",
-  "rejected",
-]);
 
 /**
  * Newest first, as the API orders runs: `created_at DESC, id DESC`. Compared as text, because
@@ -54,7 +47,7 @@ function dedupe<T extends RunLike>(runs: T[]): T[] {
 
 /** Whether any run is still going. */
 export function hasActiveRun(runs: RunLike[]): boolean {
-  return runs.some((run) => !TERMINAL_RUN_STATUSES.has(run.status));
+  return runs.some((run) => !isTerminalStatus(run.status));
 }
 
 /**
@@ -68,7 +61,7 @@ export function hasActiveRunOutsideHead<T extends RunLike>(
   if (pages.length <= 1) return false;
   const inHead = new Set(head?.items.map((run) => run.id) ?? []);
   return pages.slice(1).some((page) =>
-    page.items.some((run) => !inHead.has(run.id) && !TERMINAL_RUN_STATUSES.has(run.status)),
+    page.items.some((run) => !inHead.has(run.id) && !isTerminalStatus(run.status)),
   );
 }
 

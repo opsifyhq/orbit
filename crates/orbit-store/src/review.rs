@@ -103,7 +103,7 @@ impl Store {
     }
 
     /// The request that replaced this one: a later request of the same execution for the
-    /// same operation. A changed proposal ends the pending request as `expired` before its
+    /// same operation on the same repository. A changed proposal ends the pending request as `expired` before its
     /// deadline, which otherwise reads like a timeout.
     pub async fn approval_superseded_by(
         &self,
@@ -120,14 +120,22 @@ impl Store {
             "SELECT n.id FROM approvals n
               WHERE n.org_id=$1 AND n.execution_id=$2 AND n.id<>$3 AND n.created_at>=$4
                 AND n.requested_action ? 'proposal'
-                AND n.requested_action->>'capability'=$5
+                AND n.requested_action->>'capability'=$5->>'capability'
+                AND n.requested_action->'connector' IS NOT DISTINCT FROM $5->'connector'
+                AND n.requested_action->'connectionId' IS NOT DISTINCT FROM $5->'connectionId'
+                AND n.requested_action#>'{proposal,repository}'
+                    IS NOT DISTINCT FROM $5#>'{proposal,repository}'
+                AND n.requested_action#>'{proposal,instance}'
+                    IS NOT DISTINCT FROM $5#>'{proposal,instance}'
+                AND n.requested_action#>'{proposal,repositoryId}'
+                    IS NOT DISTINCT FROM $5#>'{proposal,repositoryId}'
               ORDER BY n.created_at LIMIT 1",
         )
         .bind(approval.org_id)
         .bind(approval.execution_id)
         .bind(approval.id)
         .bind(approval.created_at)
-        .bind(approval.requested_action["capability"].as_str())
+        .bind(&approval.requested_action)
         .fetch_optional(&self.pool)
         .await?)
     }

@@ -17,17 +17,16 @@
 // user on one machine, and an agent with a shell could open any path that user can.
 // Nor how a real model uses the tools.
 const { chromium } = require("playwright-core");
-const { execFileSync } = require("node:child_process");
 const { mkdtempSync, mkdirSync, readFileSync, existsSync, renameSync, rmSync, writeFileSync } = require("node:fs");
 const assert = require("node:assert/strict");
 
 const api = "http://127.0.0.1:18305";
 const web = "http://127.0.0.1:13305";
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
+const { docker, postgres, postgresReady } = require("./journey.cjs");
 const root = mkdtempSync(require("node:os").tmpdir() + "/orbit-artifacts-");
 const home = root + "/home";
 mkdirSync(home);
-const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
+const db = postgres();
 
 const { children, start, until, request, created: ok } = require("./journey.cjs")({
   api,
@@ -40,13 +39,7 @@ const { children, start, until, request, created: ok } = require("./journey.cjs"
 });
 
 async function main() {
-  await until(() => {
-    try {
-      return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-    } catch {
-      return false;
-    }
-  }, "postgres");
+  await until(() => postgresReady(db), "postgres");
   start("target/debug/orbit-api", [], {
     ORBIT_HTTP_ADDR: api.slice(7),
     ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + docker("port", db, "5432").split(":").pop() + "/postgres",

@@ -41,25 +41,20 @@ pub async fn list_triggers(
 ) -> Result<Json<Page<TriggerView>>, ApiError> {
     auth.require(Permission::AgentsRead)?;
     let access = AccessScope::load(&state, &auth).await?;
-    let triggers = match (query.agent_id, query.team_id) {
-        (Some(_), Some(_)) => {
-            return Err(ApiError::bad_request(
-                "choose either agentId or teamId, not both",
-            ))
-        }
-        (_, Some(team_id)) => {
-            state
-                .store
-                .list_team_triggers(auth.org_id, team_id, Some(&access.store_access()))
-                .await?
-        }
-        (agent_id, None) => {
-            state
-                .store
-                .list_triggers(auth.org_id, agent_id, Some(&access.store_access()))
-                .await?
-        }
-    };
+    if query.agent_id.is_some() && query.team_id.is_some() {
+        return Err(ApiError::bad_request(
+            "choose either agentId or teamId, not both",
+        ));
+    }
+    let triggers = state
+        .store
+        .list_triggers(
+            auth.org_id,
+            query.agent_id,
+            query.team_id,
+            Some(&access.store_access()),
+        )
+        .await?;
     let page = Page::from_vec(triggers, &query.page(), 100)?;
     Ok(Json(Page {
         items: trigger_views(&state, auth.org_id, &access, page.items).await?,
@@ -181,9 +176,12 @@ pub async fn create_trigger(
         .await;
         trigger
     } else {
-        let agent_id = body
-            .agent_id
-            .ok_or_else(|| ApiError::bad_request("agentId or teamId is required"))?;
+        let agent_id = body.agent_id.ok_or_else(|| {
+            ApiError::validation(vec![orbit_domain::ValidationIssue::new(
+                "agentId",
+                "agentId or teamId is required",
+            )])
+        })?;
         // A trigger makes its owner run the target agent, so creation needs use rights on
         // the agent and on every connection/provider its current spec references. Without
         // this an Operator could attach a trigger to a private agent and execute it via
@@ -330,21 +328,49 @@ async fn require_trigger_manage(
     trigger_id: Uuid,
     stops: bool,
 ) -> Result<Trigger, ApiError> {
-    let trigger = state.store.get_trigger(auth.org_id, trigger_id).await?;
+    let (trigger, target) = trigger_with_target(state, auth.org_id, trigger_id).await?;
     let access = AccessScope::load(state, auth).await?;
+    check_trigger_manage(&access, &trigger, target.as_ref(), stops)?;
+    Ok(trigger)
+}
+
+/// A trigger with the ownership of the agent or team it runs.
+async fn trigger_with_target(
+    state: &AppState,
+    org_id: Uuid,
+    trigger_id: Uuid,
+) -> Result<(Trigger, Option<Target>), ApiError> {
+    let trigger = state.store.get_trigger(org_id, trigger_id).await?;
     let target = match (trigger.agent_id, trigger.agent_team_id) {
         (Some(agent_id), _) => {
-            let agent = state.store.get_agent(auth.org_id, agent_id).await?;
+            let agent = state.store.get_agent(org_id, agent_id).await?;
             Some((agent.owner_user_id, agent.owner_team_id, agent.visibility))
         }
         (None, Some(team_id)) => {
-            let team = state.store.get_agent_team(auth.org_id, team_id).await?;
+            let team = state.store.get_agent_team(org_id, team_id).await?;
             Some((team.owner_user_id, team.owner_team_id, team.visibility))
         }
         (None, None) => None,
     };
-    check_trigger_manage(&access, &trigger, target.as_ref(), stops)?;
-    Ok(trigger)
+    Ok((trigger, target))
+}
+
+/// A trigger is seen only by somebody who sees the agent or team it runs, as in the
+/// list: its schedule holds that agent's task. Its own row does not say so, since one
+/// written from a specification has no owner.
+pub(super) async fn require_target_view(
+    state: &AppState,
+    org_id: Uuid,
+    access: &AccessScope,
+    trigger_id: Uuid,
+) -> Result<(), ApiError> {
+    let (_, target) = trigger_with_target(state, org_id, trigger_id).await?;
+    match target {
+        Some((user, team, visibility)) if !access.can_view(user, team, &visibility) => {
+            Err(ApiError::not_found("trigger"))
+        }
+        _ => Ok(()),
+    }
 }
 
 #[utoipa::path(patch, path = "/api/v1/triggers/{trigger_id}", tag = "triggers", request_body = UpdateTriggerRequest, responses((status = 200, body = TriggerView)))]

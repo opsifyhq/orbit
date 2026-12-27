@@ -22,7 +22,6 @@
 // A pass here shows that ORBIT treats both code hosts by the same rules against these
 // stand-ins. It does not show that GitHub or GitLab accepts what ORBIT sends.
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
 const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { setTimeout: sleep } = require("node:timers/promises");
@@ -38,8 +37,8 @@ const OBSERVE = !!process.env.OBSERVE;
 // Every process gets an empty home. A worker whose home holds a code-host login
 // takes no work under a completion policy (#703).
 const home = mkdtempSync(tmpdir() + "/orbit-journey-home-");
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
+const { docker, postgres, postgresReady } = require("./journey.cjs");
+const db = postgres();
 const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
 const fixtures = [hosts.github(), hosts.gitlab()];
 const twins = [hosts.github(), hosts.gitlab("gitlab-twin.example")];
@@ -1032,13 +1031,7 @@ const PAGE = { names: true, change: true, otherHost: false, fits: true };
 async function main() {
   for (const f of [...fixtures, ...twins]) await f.listen();
   const port = docker("port", db, "5432").split(":").pop();
-  await until(() => {
-    try {
-      return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-    } catch {
-      return false;
-    }
-  }, "postgres");
+  await until(() => postgresReady(db), "postgres");
   start("target/debug/orbit-api", [], {
     ORBIT_HTTP_ADDR: api.slice(7),
     ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",

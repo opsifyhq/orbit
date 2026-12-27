@@ -53,6 +53,8 @@ pub struct HeartbeatOutcome {
     pub failed_executions: Vec<ExecutionRecord>,
 }
 
+use crate::executions::ACTION_NOT_DONE;
+
 impl Store {
     /// Record a heartbeat. The row is owned by the first token that reports a worker id;
     /// another token (or org) cannot overwrite it. Returns `false` when the worker id
@@ -203,11 +205,12 @@ impl Store {
             );
         let failed_executions = if boot_changed {
             let current_boot_id = boot_id.expect("boot_id is Some when boot_changed");
-            let rows = sqlx::query_as::<_, ExecutionRecord>(
+            let rows = sqlx::query_as::<_, ExecutionRecord>(sqlx::AssertSqlSafe(format!(
                 r#"
                 UPDATE executions e
                 SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'failed' END,
                     error = CASE WHEN e.cancel_requested THEN e.error ELSE $4::jsonb END,
+                    action_not_done = {ACTION_NOT_DONE},
                     finished_at = now(),
                     updated_at = now(),
                     execution_lease_until = NULL
@@ -218,7 +221,7 @@ impl Store {
                   AND e.worker_boot_id <> $3
                 RETURNING e.*
                 "#,
-            )
+            )))
             .bind(org_id)
             .bind(worker_id)
             .bind(current_boot_id)
@@ -363,11 +366,12 @@ impl Store {
         stale_after_seconds: i64,
     ) -> StoreResult<Vec<ExecutionRecord>> {
         let mut tx = self.pool.begin().await?;
-        let rows = sqlx::query_as::<_, ExecutionRecord>(
+        let rows = sqlx::query_as::<_, ExecutionRecord>(sqlx::AssertSqlSafe(format!(
             r#"
             UPDATE executions e
             SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'failed' END,
                 error = CASE WHEN e.cancel_requested THEN e.error ELSE $3::jsonb END,
+                action_not_done = {ACTION_NOT_DONE},
                 finished_at = now(),
                 updated_at = now()
             WHERE e.status IN ('dispatched', 'running', 'awaiting_approval')
@@ -392,7 +396,7 @@ impl Store {
               )
             RETURNING e.*
             "#,
-        )
+        )))
         .bind(stale_after_seconds as f64)
         .bind(org_id)
         .bind(worker_lost_error())
@@ -492,7 +496,7 @@ impl Store {
         grace_seconds: i64,
     ) -> StoreResult<Vec<ExecutionRecord>> {
         let mut tx = self.pool.begin().await?;
-        let rows = sqlx::query_as::<_, ExecutionRecord>(
+        let rows = sqlx::query_as::<_, ExecutionRecord>(sqlx::AssertSqlSafe(format!(
             r#"
             UPDATE executions e
             SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'timed_out' END,
@@ -504,6 +508,7 @@ impl Store {
                         'retryable', true
                     )
                 END,
+                action_not_done = {ACTION_NOT_DONE},
                 finished_at = now(),
                 updated_at = now()
             WHERE e.status = 'running'
@@ -520,7 +525,7 @@ impl Store {
                     ) < now()
             RETURNING e.*
             "#,
-        )
+        )))
         .bind(grace_seconds as f64)
         .bind(org_id)
         .fetch_all(&mut *tx)
@@ -553,11 +558,12 @@ impl Store {
         worker_stale_after_seconds: i64,
     ) -> StoreResult<Vec<ExecutionRecord>> {
         let mut tx = self.pool.begin().await?;
-        let rows = sqlx::query_as::<_, ExecutionRecord>(
+        let rows = sqlx::query_as::<_, ExecutionRecord>(sqlx::AssertSqlSafe(format!(
             r#"
             UPDATE executions e
             SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'failed' END,
                 error = CASE WHEN e.cancel_requested THEN e.error ELSE $2::jsonb END,
+                action_not_done = {ACTION_NOT_DONE},
                 finished_at = now(),
                 updated_at = now(),
                 execution_lease_until = NULL
@@ -571,7 +577,7 @@ impl Store {
               )
             RETURNING e.*
             "#,
-        )
+        )))
         .bind(worker_stale_after_seconds as f64)
         .bind(harness_unresponsive_error())
         .fetch_all(&mut *tx)

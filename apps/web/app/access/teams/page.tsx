@@ -37,11 +37,11 @@ import { ACCESS_DOCS, ACCESS_ROUTES, teamRoleLabel } from "@/lib/access";
 import {
   createAccessTeam,
   deleteAccessTeam,
-  listAccessTeams,
   type AccessTeam,
   type TeamMemberRecord,
 } from "@/lib/access-teams";
 import { request } from "@/lib/http";
+import { queryKeys, useAccessTeams } from "@/lib/queries";
 import { cn, formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -57,7 +57,7 @@ export default function AccessTeamsPage() {
   const access = useTeamAccess();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
-  const teams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams });
+  const teams = useAccessTeams();
   // Every membership the caller may see, in one call: member counts and the caller's role.
   const memberships = useQuery({
     queryKey: ["team-memberships"],
@@ -81,7 +81,7 @@ export default function AccessTeamsPage() {
     mutationFn: deleteAccessTeam,
     onSuccess: () => {
       toast.success("Access team deleted");
-      void queryClient.invalidateQueries({ queryKey: ["access-teams"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.accessTeams });
       void queryClient.invalidateQueries({ queryKey: ["team-memberships"] });
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -234,7 +234,7 @@ function NewAccessTeamDialog({ onClose }: { onClose: () => void }) {
     mutationFn: () => createAccessTeam({ name: name.trim(), slug: slug.trim() || slugify(name) }),
     onSuccess: () => {
       toast.success("Access team created");
-      void queryClient.invalidateQueries({ queryKey: ["access-teams"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.accessTeams });
       void queryClient.invalidateQueries({ queryKey: ["team-memberships"] });
       onClose();
     },

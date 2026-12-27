@@ -54,26 +54,15 @@ fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, ReadError> {
 }
 
 async fn bounded(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     first_line: bool,
 ) -> Result<Option<Value>, ReadError> {
-    let mut bytes = Vec::new();
-    while let Some(c) = response
-        .chunk()
+    let end = first_line.then_some(b'\n');
+    let (bytes, truncated) = crate::read_bounded_until(response, 4 * 1024 * 1024, end)
         .await
-        .map_err(|_| ReadError("interrupted read".into()))?
-    {
-        let newline = first_line
-            .then(|| c.iter().position(|b| *b == b'\n'))
-            .flatten();
-        let chunk = &c[..newline.unwrap_or(c.len())];
-        if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
-            return Err(ReadError("oversized response".into()));
-        }
-        bytes.extend_from_slice(chunk);
-        if newline.is_some() {
-            break;
-        }
+        .map_err(|_| ReadError("interrupted read".into()))?;
+    if truncated {
+        return Err(ReadError("oversized response".into()));
     }
     if first_line && bytes.is_empty() {
         return Ok(None);

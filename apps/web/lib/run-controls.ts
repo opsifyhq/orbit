@@ -13,6 +13,18 @@ export function canStopTeamRun(
   return status === "running" && canUse !== false && hasPermission(permissions, "executions:cancel");
 }
 
+/**
+ * The session a follow-up goes on with. A session belongs to the harness that made it:
+ * another harness cannot open it and the run would fail.
+ */
+export function resumableSession(
+  sessionRef: string | null | undefined,
+  madeBy: string | undefined,
+  runsOn: string | null | undefined,
+): string | undefined {
+  return sessionRef && madeBy && madeBy === runsOn ? sessionRef : undefined;
+}
+
 const ENDED_LAUNCH = new Set(["stopped", "failed"]);
 
 export type LaunchView = "active" | "history" | "archived";

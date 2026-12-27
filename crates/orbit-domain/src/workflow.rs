@@ -100,9 +100,8 @@ pub struct WorkflowNode {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<String>,
     /// The shape of a small object this step hands to the steps after it, reported
-    /// with its outcome through the `report_outcome` tool (#610). A closed subset of
-    /// JSON Schema: see [`crate::step_data`]. A step with a schema needs outcomes,
-    /// and counts as failed when it succeeds without reporting the object.
+    /// with its outcome through the `report_outcome` tool. A closed subset of
+    /// JSON Schema. A step with a schema needs outcomes, and counts as failed when it succeeds without reporting the object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub output_schema: Option<serde_json::Value>,
@@ -151,7 +150,7 @@ pub fn valid_artifact_name(name: &str) -> bool {
 pub struct StepArtifact {
     /// Its name within the step's execution.
     pub name: String,
-    /// One of [`ARTIFACT_KINDS`].
+    /// `finding_set`, `inventory`, `report`, `plan` or `verification_result`.
     pub kind: String,
 }
 
@@ -777,6 +776,8 @@ fn declared_outcome<'a>(text: &str, declared: &'a [String]) -> Option<&'a String
         .iter()
         .find(|outcome| **outcome == whole)
         .or_else(|| declared.iter().find(|outcome| **outcome == first))
+        // A name may itself end in `-` or `_`, which cleaning takes off the answer.
+        .or_else(|| declared.iter().find(|outcome| clean(outcome) == whole))
 }
 
 /// The answer without the `OUTCOME:` line `parse_outcome` read `outcome` from: what the
@@ -1422,6 +1423,11 @@ mod tests {
             Some("pass")
         );
         assert_eq!(parse_outcome("OUTCOME: maybe", &declared), None);
+        let dashed = vec!["retry-".to_string(), "pass".to_string()];
+        assert_eq!(
+            parse_outcome("OUTCOME: retry-", &dashed).as_deref(),
+            Some("retry-")
+        );
         // Prose that starts with "Outcome:" does not hide the directive above it (#435).
         assert_eq!(
             parse_outcome("OUTCOME: pass\nOutcome: see the details above", &declared).as_deref(),

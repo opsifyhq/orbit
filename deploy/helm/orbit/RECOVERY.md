@@ -37,11 +37,20 @@ release's objects, remove a namespace or change platform policy.
 ## Restore gate
 
 Use a preassigned isolated recovery namespace with outbound effects blocked.
-Keep workers, integrations, schedulers and write paths disabled until the
-backup, master key, trust and schema are verified. Recover into empty storage
-with compatible binaries. Stop for unknown schema history, invalid certificates,
-missing keys, stale permissions or unexplained jobs. Check decryption,
-approvals, history and receipts before restoring a single controlled worker.
+Block them before the API starts on the restored data. No setting holds
+schedules, work sources or output deliveries. They start with the API, which
+then claims schedules that became due since the backup, claims issues and
+sends pending deliveries. Stopping the workers does not prevent this.
+
+Keep workers stopped until the backup, master key, trust and schema are
+verified. Recover into empty storage with compatible binaries. An installed
+chart does not leave the database empty: the API creates the schema and the
+first rows when it starts. The rehearsal below stops the API, loads the backup
+into a new database and then gives that database the name the API uses.
+
+Stop for unknown schema history, invalid certificates, missing keys, stale
+permissions or unexplained jobs. Check decryption, approvals, history and
+receipts before restoring a single controlled worker.
 Do not replay ambiguous effects. Measure recovery time and compare the latest
 durable record with the recorded cutoff before reopening intake.
 

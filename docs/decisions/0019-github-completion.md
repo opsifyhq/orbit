@@ -776,6 +776,8 @@ receipt is bound to.
   is stale, skipped, missing, timed out, cancelled or terminated, the check
   has no result; an older pass on the same commit is not used. A baseline,
   another commit and another attempt are not looked at.
+  *Note, 2026-12-26: the commit decides. A receipt whose tree differs is not refused for
+  that alone, because one commit has one tree.*
 - **Result.** The delivery evidence lists the receipts of the attempt under
   `checkReceipts` (`kind: "local_worker_checks"`, `deliveredRevision: null`).
   The key differs from version 1's `checks`, which is a list of counted
@@ -1464,6 +1466,8 @@ node scripts/review/gitlab-recovery.cjs
   start: the key names the old path.
 - The team form has no fields for a completion policy on either provider.
   It is set over the API.
+
+  Note, 2026-12-26: the form has them, under **Result check** in the work source.
 - Checked through PostgreSQL and HTTP against a GitLab stand-in, and with the
   real API, a worker with the mock harness and the web app in
   `scripts/review/gitlab-intent.cjs`. No live GitLab, connected or

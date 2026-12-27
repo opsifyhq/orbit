@@ -88,7 +88,7 @@ ORBIT is pre-1.0. Minor releases may change the API and the database schema; rea
 | Connectors | GitHub, GitLab, Kubernetes, S3, Exchange (EWS) and posting on X, as tools through the broker; an X search that gives a run its context | Telegram tools, a generic webhook tool, OAuth sign-in for connections |
 | Interoperability | Agents and agent teams published as [A2A](./docs/guide/a2a.md) servers (agent cards, `message/send`, streaming) | Push notifications, an outbound A2A client |
 | Where runs execute | A local worker, Docker, Kubernetes (long-lived workers or a Job per run) | |
-| Enterprise features | Custom roles, access teams, resource sharing ([licensed](#editions-and-license)) | Shared connections, quotas, marketplace |
+| Enterprise features | Custom roles, access teams, resource sharing ([licensed](#editions-and-license)) | Shared connections, quotas per organization or person, marketplace |
 
 What has been tried against a live code host:
 
@@ -213,6 +213,9 @@ services/mcp/           orbit-mcp: optional MCP server for clients that control 
 crates/orbit-*/         domain, contracts, store, events, security, harness, kubernetes, s3, exchange, api
 deploy/                 Dockerfiles, Compose stacks and the Helm chart
 docs/                   Guide, architecture, decision records, security, development
+scripts/                Build, deploy, check and local start scripts
+benchmarks/             Data of the delegation benchmark, checked in CI
+changelog.d/            Changelog fragments; a release collects them into CHANGELOG.md
 ```
 
 ## Run ORBIT with Opsify

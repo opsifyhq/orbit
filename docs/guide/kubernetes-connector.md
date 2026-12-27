@@ -47,9 +47,8 @@ For example:
 }
 ```
 
-> Empty `namespaces` and `allowedResources` lists allow nothing. Up to and including 0.27.0 they
-> allowed everything the credential could reach; connections that relied on that get "not allowed on this connection" errors; add the namespaces and resources
-> the agents need to the connection.
+> Empty `namespaces` and `allowedResources` lists allow nothing. When an agent gets "not
+> allowed on this connection", add the namespaces and resources it needs to the connection.
 
 Pod, deployment and statefulset results have container `env[].value` and the
 `kubectl.kubernetes.io/last-applied-configuration` annotation replaced with `[redacted]`,
@@ -140,7 +139,7 @@ A valid contract alone does not establish worker isolation or enable dispatch.
 | Investigator | Get the named Deployment, list and get pods, list events, optionally get pods/log | No isolated reader, wildcard namespace or ambient kubeconfig |
 | Recovery | No credential in this path | Always disabled during diagnosis |
 
-Use a dedicated execution profile without a mounted service-account token,
+Use a dedicated worker setup without a mounted service-account token,
 host paths, credential helpers, privileged containers or unrestricted tools.
 Restrict egress to the required services. Verify these controls with the
 platform owner. Kubernetes list access can expose every object of that type
@@ -149,78 +148,141 @@ access unless needed and keep raw logs, event messages, environment values
 and credentials out of evidence. A denied read leaves coverage incomplete.
 Never retry it with the launcher or recovery identity.
 
-## Verification
-
-`crates/orbit-kubernetes/tests/live.rs` has opt-in tests for a real cluster. These two need
-only a kubeconfig. The second creates a namespace `orbit-e2e-…` with a failing Pod and deletes
-it when the test passes, so use a disposable cluster and check it after a failure:
-
-```bash
-ORBIT_TEST_KUBECONFIG="$(kubectl config view --raw --flatten --minify --context kind-orbit)" \
-  ORBIT_TEST_KUBECTL_CONTEXT=kind-orbit \
-  cargo test -p orbit-kubernetes --test live -- --ignored \
-  client_certificate_kubeconfig_lists_namespaces \
-  namespace_scan_finds_failed_pod_warning_event_and_logs
-```
-
-The other two tests in the file, `observe_existing_namespace` and
-`observe_deployment_inventory`, only read. They run against a namespace you name, with the
-token of an observer account, and compare what they find with counts you give them. A test
-fails and names the variable when one is missing:
-
-| Variable | Holds | Needed by |
-|---|---|---|
-| `ORBIT_TEST_NAMESPACE` | the namespace to read | both |
-| `ORBIT_TEST_API` | the address of the API server | both |
-| `ORBIT_TEST_CA` | the certificate of its CA (PEM) | both |
-| `ORBIT_TEST_OBSERVER` | the observer account's token | both |
-| `ORBIT_EXPECT_PODS`, `ORBIT_TEST_POD` | the number of Pods, and the name of one of them | `observe_existing_namespace` |
-| `ORBIT_EXPECT_DEPLOYMENTS`, `ORBIT_EXPECT_TEMPLATES`, `ORBIT_EXPECT_ZERO_TEMPLATES` | the number of Deployments, of Pod templates, and of templates with 0 replicas | `observe_deployment_inventory` |
-
-The second test creates a failing pod in a temporary namespace and verifies pods, warning
-events and pod logs through the same client the worker uses. Verified on kind with
-client-certificate kubeconfig auth.
-
 ### Observe one Deployment
 
-This opt-in reader requires matching API and worker versions. Upgrade every
-API replica first. An observation can open an investigation. It cannot change
-a workload or establish recovery by closing a report.
+ORBIT can watch one Deployment and open an incident when it stays unready for 30 seconds.
+This is set up through the API and with a second worker process; there is no form for it.
+The observer only reads. It never calls a model and cannot change a workload.
 
-1. Give a dedicated observer identity only namespace-scoped GET on the named
-   Deployment. Keep the Kubernetes credential outside ORBIT agent settings.
-   Use a separate worker token bound to the dedicated worker profile.
-2. As the administrative owner, create a health investigation responsibility
-   with one source UUID, one Kubernetes connection and one apps Deployment
-   subject including namespace, name and UID. Use the same HTTPS API server
-   in both references. Explicitly allow the namespace and deployments in
-   the connection. Use a fresh source for a replacement UID.
-3. POST `{"version":1,"profileId":"<profile UUID>"}` to
-   `/api/v1/responsibilities/{responsibility_id}/observe-deployment`.
-   The response is the source UUID. Repeating the same binding is safe.
-   Changing the version stops the existing reader. A binding cannot be
-   redirected or silently transferred to another version.
-4. Set `ORBIT_DEPLOYMENT_SETTINGS` to the path of a protected JSON file and
-   run `orbit-worker observe-deployment` with its ordinary worker API settings.
-   Provide `source`, `tokenFile`, optional `caFile`, and `target`. The latter
-   contains `connection` (UUID), `server`, `namespace`, `name` and `uid`.
-   The local pin must independently match the registration. Use unique
-   worker IDs for standby readers. Never mount an installer credential.
+A *responsibility* is a standing duty that ORBIT stores: who owns it, which agent or team it
+is for, what it is about and which actions it may use
+([ADR 0025](../decisions/0025-owned-responsibilities.md)). Here it names the Deployment to
+watch.
 
-The reader checks every five seconds. A gap above ten seconds breaks continuity.
-The 30-second failure window opens one incident and one durable investigation
-request under the same lock. Admission records a five-minute cooldown and
-enforces the duty budget over a rolling day. A suppressed recurrence stays
-visible. The observer never invokes a model. A failed read cannot establish
-recovery. Reconnects use the stored checkpoint and a ten-second retry delay.
+You need an Owner's token: binding the observer needs `audit:read`, `triggers:write`,
+`executions:create`, `settings:write` and the Owner or Admin role, and only the owner of the
+responsibility can do it. Every API replica and the worker must have the same version
+([Upgrade](../development/backup-and-upgrade.md#upgrade)).
 
-Check `GET /api/v1/incidents/deployments/{source}` with administrative audit
-access for the last observation, stale state, gaps, refusals and latest 50
-openings. Follow each incident through `/api/v1/incidents/{id}/history`.
-Use the responsibility pause and resume endpoints to stop and resume reads.
-An operator can take ownership and raise severity to critical in an incident
-transition. Resolution requires fresh sustained health for 45 seconds.
-An investigation request alone proves neither execution nor notification.
+1. **Prepare the identity.** Give a dedicated observer service account only
+   namespace-scoped `get` on the named Deployment. Keep its token outside ORBIT's agent
+   settings.
+2. **Prepare the connection and the worker setup.** The Kubernetes connection must have the
+   same HTTPS `apiServer` as the request below, and must list the namespace in `namespaces`
+   and `deployments` in `allowedResources`. Create a dedicated worker setup and issue a
+   worker token for it ([Start a worker by hand](worker-profiles.md#start-a-worker-by-hand)).
+3. **Create the responsibility** with `POST /api/v1/responsibilities`. Choose a new UUID for
+   `occurs.source`. `tenant` is the id of your organization and `owner` your user id, both
+   from `GET /api/v1/me`. The `uid` is the Deployment's `metadata.uid`:
+
+   ```json
+   {
+     "spec": {
+       "contract": 1,
+       "tenant": "<organization UUID>",
+       "name": "Checkout health",
+       "owner": "<your user UUID>",
+       "actor": { "kind": "agent", "id": "<agent UUID>" },
+       "subjects": [
+         {
+           "kind": "cluster_resource",
+           "resource": {
+             "tenant": "<organization UUID>",
+             "cluster": { "server": "https://k8s.example.com:6443" },
+             "namespace": "shop",
+             "group": "apps",
+             "kind": "Deployment",
+             "name": "checkout",
+             "uid": "<Deployment UID>"
+           }
+         }
+       ],
+       "goal": {
+         "kind": "health_investigation",
+         "question": "Why is the checkout Deployment not ready?",
+         "maxFindings": 5
+       },
+       "evidence": [
+         { "id": "state", "evaluator": "resource_read.v1" },
+         { "id": "findings", "evaluator": "artifact_stored.v1" }
+       ],
+       "actions": [
+         { "capability": "kubernetes.deployments.get", "effect": "read", "approvalRequired": false }
+       ],
+       "connections": ["<connection UUID>"],
+       "occurs": { "by": "source", "source": "<new source UUID>" },
+       "budgets": { "attemptsPerOccurrence": 2, "minutesPerAttempt": 30, "occurrencesPerDay": 24 },
+       "escalation": {
+         "afterFailures": 3,
+         "notify": [{ "kind": "user", "id": "<your user UUID>" }]
+       },
+       "retention": { "historyDays": 365 }
+     }
+   }
+   ```
+
+   Name exactly one connection and one Deployment, and no action that needs approval. This
+   one action is enough to watch the Deployment. The
+   [incident report](#deliver-a-read-only-incident-report) needs more.
+4. **Bind the observer.** Send `{"version": 1, "profileId": "<worker setup UUID>"}` to
+   `POST /api/v1/responsibilities/{responsibility_id}/observe-deployment`. The answer is the
+   source UUID. Sending the same request again is safe.
+5. **Write the settings file** on the machine that runs the observer, readable only by the
+   worker's user:
+
+   ```json
+   {
+     "source": "<source UUID>",
+     "tokenFile": "/run/observer/token",
+     "caFile": "/run/observer/ca.crt",
+     "target": {
+       "connection": "<connection UUID>",
+       "server": "https://k8s.example.com:6443",
+       "namespace": "shop",
+       "name": "checkout",
+       "uid": "<Deployment UID>"
+     }
+   }
+   ```
+
+   `caFile` is optional. `target` must match the responsibility exactly. Never mount a
+   credential that can install or change anything.
+6. **Start the observer.** Set `ORBIT_DEPLOYMENT_SETTINGS` to the path of that file, set
+   `ORBIT_API_URL` and `ORBIT_WORKER_TOKEN` as for any worker, and run
+   `orbit-worker observe-deployment`. A second observer can stand by. Give each its own
+   `ORBIT_WORKER_ID`.
+
+The two JSON examples follow the request and the types that ORBIT's tests use; replace every
+value in angle brackets.
+
+**How it decides**
+
+- The observer reads every five seconds. More than ten seconds between two readings is a gap,
+  and the count of unready seconds starts again.
+- After 30 unready seconds ORBIT opens one incident and stores one investigation request with
+  it.
+- For five minutes after a request, a new failure opens an incident but is marked `cooldown`
+  and starts no investigation. The same holds, marked `budget_exhausted`, once
+  `occurrencesPerDay` requests were made in the last 24 hours.
+- A failed read never counts as recovery. After one the observer waits ten seconds, connects
+  again and goes on from the last stored position.
+- Only one observer holds the source at a time. When it stops, another takes over from the
+  stored position.
+- A Deployment that was deleted and created again has another UID. Make a new version of the
+  responsibility with a new source UUID.
+- A new version of the responsibility stops the current observer. A source stays with the
+  version it was bound to and cannot be moved to another.
+- Resolving an incident needs 45 seconds of fresh, unbroken health.
+
+**Follow and control it**
+
+- `GET /api/v1/incidents/deployments/{source}` shows the last reading, whether it is stale,
+  gaps, the last failure and the latest 50 openings. It needs `audit:read` and the Owner or
+  Admin role. `/api/v1/incidents/{id}/history` follows one incident.
+- **Pause** and **resume** the responsibility (`POST …/pause`, `…/resume`) to stop and start
+  the readings.
+- In an incident a person can take ownership, raise the severity to critical and resolve it.
+- An investigation request alone does not prove that anything ran or that anyone was told.
 
 ### Deliver a read-only incident report
 
@@ -258,7 +320,8 @@ and fingerprints. The desired image reference and running image ID are
 different kinds of identifiers. Their fingerprints do not establish drift.
 Warning counts describe the returned list, not a causal or time correlation.
 
-Open **Start work → Check namespace access → Review incident reports**.
+Open **Start work → Check namespace access → Review incident reports of watched
+Deployments**.
 The address for one incident is `/work/kubernetes/incidents/{id}`.
 The receipt endpoint is `GET /api/v1/incidents/{id}/report`. The control
 plane recomputes the content digest before returning a report from the

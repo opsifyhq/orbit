@@ -10,8 +10,9 @@ General otherwise. A warning mark beside **Settings** means no worker is online,
 nothing can run. Changing General or Sign-in needs the `settings:write` permission, which
 only owners and custom roles that include it have ([roles](rbac.md)).
 
-Two larger policy editors have their own pages, linked from **General**:
-[Auto mode](/settings/auto-mode) and [Self-learning](/settings/self-learning). Old links
+Three policy editors have their own pages, linked from **General**:
+[Tool policies](/settings/tool-policies), [Auto mode](/settings/auto-mode) and
+[Self-learning](/settings/self-learning). Old links
 still work: `#sign-in`, `#installation`, `#auto-mode`, `#self-learning` and `#audit` open
 their pages, and `#policies` opens General.
 
@@ -34,7 +35,7 @@ Old links still work: `#account` and `#tokens` open `/account`, and `#members` o
 
 ## Sign-in
 
-**Sign-in** (formerly "Single sign-on") configures OpenID Connect so people sign in with
+**Sign-in** configures OpenID Connect so people sign in with
 your identity provider (Keycloak, Dex, Okta and others). It first says whether OIDC sign-in
 is active on this installation. The form has Issuer URL, Client ID, Redirect URI, Default
 role (given on first sign-in), "Create users on first sign-in", and under "Advanced
@@ -52,7 +53,7 @@ built-in roles; the group mappings themselves are edited under
 
 ## General
 
-**General** holds the installation defaults and links to the two dedicated policy pages.
+**General** holds the installation defaults and links to the policy pages.
 
 - **Installation default harness**: used when nothing else names a harness:
   not the run request, not the trigger and not the agent's stored harness (for example a
@@ -61,6 +62,8 @@ built-in roles; the group mappings themselves are edited under
   available harnesses (scaffolded and planned ones cannot be chosen), and saves as soon as
   you choose. It is shown only with `settings:write`. The setting is
   `GET/PUT /api/v1/settings/harness`.
+- **Tool policies** (`/settings/tool-policies`): rules that ask for approval before a tool
+  call, or refuse it. See [Tool policies](tool-policies.md).
 - **Auto mode** (`/settings/auto-mode`): optional control-plane Layer 5 decision model for
   tool calls in the default-ask band. Choose the protocol (OpenAI-compatible or System
   One), provider, model from the provider's catalog (or enter one when the catalog is
@@ -163,7 +166,8 @@ signed-in user:
 
 - **Account**: your name, email, organization, organization role, how you signed in, and
   what your role can do.
-- **API tokens**: tokens that let CI, scripts and other clients call the ORBIT API as you.
+- **API tokens** (needs `settings:write`, among the built-in roles only an Owner): tokens
+  that let CI, scripts and other clients call the ORBIT API as you.
   Send one as a bearer token in the `Authorization` header. Choose **New token**, enter a
   **Name** that says what will use it (for example `ci-deploy`) and choose **Create token**.
   The page then shows "Copy your new token now": the value is shown once and cannot be read

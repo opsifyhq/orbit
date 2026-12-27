@@ -17,6 +17,7 @@ import { toastSaveFailure } from "@/lib/save-failure";
 import { queryKeys, useConnectors } from "@/lib/queries";
 import { validationDetails } from "@/lib/http";
 import { RoleGate } from "@/components/role-gate";
+import { useEditStart } from "@/lib/use-edit-start";
 
 export default function EditConnectionPage() {
   const params = useParams<{ id: string }>();
@@ -31,6 +32,7 @@ function EditConnectionEditor({ connectionId }: { connectionId: string }) {
   const queryClient = useQueryClient();
   const connection = useConnection(connectionId);
   const connectors = useConnectors();
+  const startedFrom = useEditStart(connection.data?.updatedAt);
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
@@ -60,9 +62,10 @@ function EditConnectionEditor({ connectionId }: { connectionId: string }) {
     setSubmitting(true);
     setServerIssues([]);
     try {
-      await updateConnection(connectionId, input);
+      await updateConnection(connectionId, input, startedFrom.current);
       const accessSaved = await commitAccess();
       await queryClient.invalidateQueries({ queryKey: queryKeys.connections });
+      startedFrom.current = null;
       const outcome = resourceSaveOutcome({
         saved: "Connection saved",
         href: `/connections/${connectionId}`,

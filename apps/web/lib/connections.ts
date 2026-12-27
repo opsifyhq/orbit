@@ -84,12 +84,19 @@ export async function createConnection(input: ConnectionInput, access?: NewItemA
   return unwrap(await api.POST("/api/v1/connections", { params: { query: access }, body: input }));
 }
 
-export async function updateConnection(id: string, input: ConnectionInput) {
+/** `startedFrom`: the `updatedAt` the edit started from; a save based on an older one is refused. */
+export async function updateConnection(id: string, input: ConnectionInput, startedFrom?: string | null) {
   const { name, scopes, config, credential } = input;
   return unwrap(
     await api.PATCH("/api/v1/connections/{connection_id}", {
       params: { path: { connection_id: id } },
-      body: { name, scopes, config, ...(credential ? { credential } : {}) },
+      body: {
+        name,
+        scopes,
+        config,
+        ...(credential ? { credential } : {}),
+        expectedUpdatedAt: startedFrom ?? undefined,
+      },
     }),
   );
 }

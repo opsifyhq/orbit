@@ -17,11 +17,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { BUILTIN_ORG_ROLES, ORG_ROLE_HINTS, orgRoleLabel } from "@/lib/access";
+import { BUILTIN_ORG_ROLES, canGrantRole, ORG_ROLE_HINTS, orgRoleLabel } from "@/lib/access";
 
 import {
   PEOPLE_KEYS,
-  canGrantRole,
   patchPersonRole,
   isPrivilegedRole,
   personName,

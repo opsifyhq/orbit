@@ -1,5 +1,6 @@
 # 0014 — Prometheus metrics from the API only
 
+Status: **Accepted** and implemented.
 Date: 2026-11-21
 
 ## Context

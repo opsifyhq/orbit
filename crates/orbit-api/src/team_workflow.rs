@@ -606,6 +606,21 @@ pub(crate) async fn advance(
     workflow: &WorkflowDefinition,
 ) -> anyhow::Result<()> {
     let mut steps = state.store.list_team_steps(run.id).await?;
+    // A lost worker may have had side effects, so nothing runs after its step, not even over
+    // a "failed" line, whichever path sees the ended run first.
+    if let Some(lost) = state
+        .store
+        .team_run_execution_failed_with(run.id, &crate::team_runs::ended_without_retry_codes())
+        .await?
+        .filter(|lost| {
+            steps.iter().any(|step| {
+                step.execution_id == Some(lost.id)
+                    && matches!(step.status.as_str(), "running" | "failed")
+            })
+        })
+    {
+        return crate::team_runs::fail_team_run_for_execution(state, &lost).await;
+    }
     let expired = state
         .store
         .expire_parked_team_steps(run.id, PARKED_STEP_HOURS)

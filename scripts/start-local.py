@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from http.client import HTTPConnection
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ["docker", "compose", "--env-file", ".env", "-f", "deploy/compose/compose.yaml"]
@@ -46,6 +47,16 @@ def port(service, internal):
     return int(number)
 
 
+def setting(lines, name):
+    """The value Compose takes from .env: the last assignment, without quotes or a comment."""
+    value = ""
+    for line in lines:
+        key, _, text = line.strip().removeprefix("export ").partition("=")
+        if key.strip() == name:
+            value = text.split(" #")[0].strip().strip("\"'")
+    return value
+
+
 def main():
     os.chdir(ROOT)
     os.umask(0o077)
@@ -59,10 +70,7 @@ def main():
     with open(".env", "a+") as settings:
         fcntl.flock(settings, fcntl.LOCK_EX | fcntl.LOCK_NB)
         settings.seek(0)
-        configured = os.environ.get("ORBIT_WORKER_TOKEN") or any(
-            line.strip().removeprefix("export ").partition("=")[0].strip() == "ORBIT_WORKER_TOKEN"
-            for line in settings
-        )
+        configured = os.environ.get("ORBIT_WORKER_TOKEN") or setting(settings, "ORBIT_WORKER_TOKEN")
         config = json.loads(compose("config", "--format", "json", bootstrap=not configured))
         api = config["services"]["api"]["environment"]
         if api["ORBIT_AUTH_MODE"] != "dev" or api["ORBIT_ENV"] != "development":
@@ -92,7 +100,8 @@ def main():
             finally:
                 conn.close()
 
-        agents = wait(lambda: request("agents"), "API unavailable. Check database and API logs.")
+        # Ask by name: the list is paged with the newest agents first.
+        agents = wait(lambda: request("agents?q=" + quote("Demo: Notes Keeper")), "API unavailable. Check database and API logs.")
         agent = next((a for a in agents["items"] if a["name"] == "Demo: Notes Keeper"), None)
         if not agent:
             raise SystemExit("The demo agent \"Demo: Notes Keeper\" is missing. Enable demo seeding "

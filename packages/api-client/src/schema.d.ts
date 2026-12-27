@@ -1265,11 +1265,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * One documentation page, or an embedded asset when the path starts with `assets/`.
-         * @description A single route serves both so that a page slug such as `assets/brand` and the
-         *     asset tree cannot shadow each other: an exact asset match wins, otherwise the path
-         *     is looked up as a page slug. The `{*path}` catch-all matches nested slugs; keep the
-         *     annotation in sync with the route in `routes.rs`.
+         * One documentation page, or an asset when the path starts with `assets/`.
+         * @description An exact asset wins over a page with the same name.
          */
         get: operations["get_doc"];
         put?: never;
@@ -2769,8 +2766,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * #610: choose the outcome of a workflow step that finished without reporting one.
-         *     The label must be one the step declares in the run as it was frozen. The choice
+         * Choose the outcome of a workflow step that finished without reporting one.
+         * @description The label must be one the step declares in the run as it was frozen. The choice
          *     routes the workflow like a report does and is recorded as the caller's
          *     (`reportedVia: operator`, audit action `team_run.step.outcome_chosen`). It is not
          *     evidence of anything outside the workflow. A step that hands on data cannot be
@@ -2793,8 +2790,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * #610: run a workflow step that needs attention again. The parked step becomes
-         *     history (`retried`) and the run starts the same workflow step once more through
+         * Run a workflow step that needs attention again.
+         * @description The parked step becomes history (`retried`) and the run starts the same workflow step once more through
          *     its ordinary rules: permissions, autonomy and limits are checked as for any step,
          *     and the new run counts against the step's limit. The agent does its work again,
          *     so anything it already changed outside ORBIT may be changed twice: that is the
@@ -3021,7 +3018,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reactivate a deactivated person. They take a seat again, so the licence limit applies. */
+        /** Reactivate a deactivated person. They take a seat again, so the license limit applies. */
         post: operations["reactivate_user"];
         delete?: never;
         options?: never;
@@ -3495,6 +3492,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        A2aPublication: {
+            /** @description Where other systems read what the agent or team offers. */
+            cardUrl: string;
+            enabled: boolean;
+        };
+        A2aPublishRequest: {
+            enabled: boolean;
+        };
         /** @description Only the authenticated recipient can acknowledge this exact report. */
         AcceptReport: {
             digest: string;
@@ -3848,6 +3853,12 @@ export interface components {
         /** @description An agent team, with what the caller may do with it. */
         AgentTeamView: components["schemas"]["AgentTeam"] & {
             /**
+             * @description Whether the caller may change or delete this team: its owner, a lead of the access
+             *     team that owns it, or an Owner or Admin. The role's permission (`settings:write`) is
+             *     checked apart from this.
+             */
+            canManage: boolean;
+            /**
              * @description Whether the caller may run this team, and steer its runs and its queue. A viewer of
              *     the access team that owns it may only look. The role's permission is checked apart
              *     from this.
@@ -3914,7 +3925,7 @@ export interface components {
             interventions: number;
             /**
              * Format: double
-             * @description The median of decisions a person made per accepted task. `None` without one.
+             * @description The median of decisions a person made per accepted task. `null` without one.
              */
             medianDecisionsPerAcceptedTask?: number | null;
             /**
@@ -3964,6 +3975,12 @@ export interface components {
             revokedAt?: string | null;
             scopes: string[];
             tokenPrefix: string;
+            userEmail: string;
+            /**
+             * Format: uuid
+             * @description Whose token it is: it acts as this person.
+             */
+            userId: string;
         };
         Approval: {
             /**
@@ -4040,8 +4057,8 @@ export interface components {
              */
             instance?: string | null;
             /**
-             * @description `repo.commit`, `repo.push`, and `pulls.create` on GitHub or
-             *     `merge_requests.create` on GitLab.
+             * @description `repo.commit`, `repo.push`, `pulls.create` on GitHub, `merge_requests.create` on
+             *     GitLab, or `repo.deliver` for one review of all three.
              */
             operation: string;
             /** @description The repository the broker resolved, not the one the agent named. */
@@ -4318,7 +4335,7 @@ export interface components {
         };
         /**
          * @description The part of an autonomy spec that decides what may run without a human: the level and
-         *     the approval mode. Ordered by strictness through [`AutonomyPolicy::is_at_least_as_strict_as`].
+         *     the approval mode.
          */
         AutonomyPolicy: {
             approvalMode?: components["schemas"]["ApprovalMode"];
@@ -4351,12 +4368,12 @@ export interface components {
             ids: string[];
         };
         BulkLifecycleResponse: {
-            /** @description Ids deleted by this request (empty for archive requests). */
+            /** @description Ids deleted by this request (empty for archive and restore requests). */
             deleted?: string[];
             failed: components["schemas"]["BulkLifecycleFailure"][];
             /** @description Ids already in the requested state; no change was made. */
             unchanged?: string[];
-            /** @description Ids archived by this request (empty for delete requests). */
+            /** @description Ids archived or restored by this request (empty for delete requests). */
             updated?: string[];
         };
         BulkShareFailure: {
@@ -4829,10 +4846,7 @@ export interface components {
             requiredTools?: string[];
             slug: string;
         };
-        /**
-         * @description Unknown fields are refused (#E14): a client that posted the GET shape (fields under
-         *     `spec`) used to get a misleading "at least one step is required".
-         */
+        /** @description Fields that are not listed are refused. */
         CreateTeamRequest: {
             autoLaunch?: boolean;
             autonomy?: components["schemas"]["TeamAutonomy"] | null;
@@ -5016,7 +5030,7 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
         };
-        /** @description The numbers of [`DashboardSummary`] that every page shows, without the rest. */
+        /** @description The numbers every page shows, without the rest of the dashboard. */
         DashboardCounters: {
             /** Format: int64 */
             pendingApprovals: number;
@@ -5215,7 +5229,7 @@ export interface components {
             workerVersion?: string | null;
         };
         /**
-         * @description Where a task stands. Exactly one per task, derived by [`disposition`].
+         * @description Where a task stands. Exactly one per task.
          * @enum {string}
          */
         Disposition: "accepted_by_human" | "merged" | "declined" | "abandoned" | "unresolved" | "unknown";
@@ -5283,8 +5297,23 @@ export interface components {
         };
         EnvMappingRequest: {
             description?: string;
+            /**
+             * Format: date-time
+             * @description PATCH only: the item's `updatedAt` as the client read it. When it changed since, the
+             *     update is refused with 409 instead of overwriting the other change.
+             */
+            expectedUpdatedAt?: string | null;
             mappings?: unknown;
             name: string;
+        };
+        /** @description A variable set, with what the caller may do with it. */
+        EnvMappingView: components["schemas"]["EnvMapping"] & {
+            /**
+             * @description Whether the caller may change or delete this set: its owner, a lead of the team that
+             *     owns it, or an Owner or Admin. The role's permission (`settings:write`) is checked
+             *     apart from this.
+             */
+            canManage: boolean;
         };
         /** @description What a response says about a stored profile variable: never the value. */
         EnvVarState: {
@@ -5371,7 +5400,10 @@ export interface components {
             placement: string;
             /** Format: uuid */
             requestedBy?: string | null;
-            /** @description Who started it, when a person or their API token did. Set as `agent_version`. */
+            /**
+             * @description Who started it, when a person or their API token did. Set by the
+             *     executions list and one execution read.
+             */
             requestedByEmail?: string | null;
             /**
              * @description What a worker must have declared to claim this run, as `host:guarantee`
@@ -5680,7 +5712,10 @@ export interface components {
         IsolationFinding: {
             /** @description The code hosts it reaches (`github`, `gitlab`). */
             codeHosts: string[];
-            /** @description One of [`ISOLATION_FINDING_KINDS`]. */
+            /**
+             * @description `environment`, `netrc`, `git_credentials`, `ssh_key`, `gh_login`, `glab_login`,
+             *     `harness_instances` or `os_keychain`.
+             */
             kind: string;
             /** @description A variable name, or a path below the worker's home directory written with `~`. */
             location: string;
@@ -5773,7 +5808,7 @@ export interface components {
             expiresAt?: string | null;
             /**
              * @description Raw signed flags. Reserved flags remain here because the verifier accepts them and
-             *     existing gates still read them; use `available_features` for display.
+             *     existing gates still read them; use `availableFeatures` for display.
              */
             features?: string[];
             /** @description True while inside the post-expiry grace window. */
@@ -5883,7 +5918,7 @@ export interface components {
              */
             launcherTarget?: string | null;
             /**
-             * @description What an anonymous caller may know about the licence. Customer, licence id, limits
+             * @description What an anonymous caller may know about the license. Customer, license id, limits
              *     and dates are only in the authenticated `GET /api/v1/license` (#449).
              */
             license: components["schemas"]["PublicLicense"];
@@ -6110,6 +6145,12 @@ export interface components {
             config?: unknown;
             enabled?: boolean;
             events?: string[];
+            /**
+             * Format: date-time
+             * @description PATCH only: the item's `updatedAt` as the client read it. When it changed since, the
+             *     update is refused with 409 instead of overwriting the other change.
+             */
+            expectedUpdatedAt?: string | null;
             kind: string;
             /** @description Optional numeric Telegram forum topic id. */
             messageThreadId?: string | null;
@@ -6188,6 +6229,12 @@ export interface components {
             /** @description Items on this page, in the endpoint's documented order. */
             items: (components["schemas"]["AgentTeam"] & {
                 /**
+                 * @description Whether the caller may change or delete this team: its owner, a lead of the access
+                 *     team that owns it, or an Owner or Admin. The role's permission (`settings:write`) is
+                 *     checked apart from this.
+                 */
+                canManage: boolean;
+                /**
                  * @description Whether the caller may run this team, and steer its runs and its queue. A viewer of
                  *     the access team that owns it may only look. The role's permission is checked apart
                  *     from this.
@@ -6246,6 +6293,12 @@ export interface components {
                 revokedAt?: string | null;
                 scopes: string[];
                 tokenPrefix: string;
+                userEmail: string;
+                /**
+                 * Format: uuid
+                 * @description Whose token it is: it acts as this person.
+                 */
+                userId: string;
             }[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
             nextCursor?: string | null;
@@ -6422,6 +6475,28 @@ export interface components {
          * @description The shared list envelope. `total` counts the items available to this request after
          *     access filtering; sources that cap their query report the size of that window.
          */
+        Page_EnvMappingView: {
+            /** @description Items on this page, in the endpoint's documented order. */
+            items: (components["schemas"]["EnvMapping"] & {
+                /**
+                 * @description Whether the caller may change or delete this set: its owner, a lead of the team that
+                 *     owns it, or an Owner or Admin. The role's permission (`settings:write`) is checked
+                 *     apart from this.
+                 */
+                canManage: boolean;
+            })[];
+            /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
+            nextCursor?: string | null;
+            /**
+             * Format: int64
+             * @description Number of items available to this request after filtering.
+             */
+            total: number;
+        };
+        /**
+         * @description The shared list envelope. `total` counts the items available to this request after
+         *     access filtering; sources that cap their query report the size of that window.
+         */
         Page_HarnessView: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
@@ -6548,6 +6623,12 @@ export interface components {
         Page_ProviderView: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
+                /**
+                 * @description Whether the caller may change or delete this provider: its owner, a lead of the team
+                 *     that owns it, or an Owner or Admin. The role's permission (`providers:write`) is
+                 *     checked apart from this.
+                 */
+                canManage: boolean;
                 capabilities: unknown;
                 config: unknown;
                 /** Format: date-time */
@@ -6763,6 +6844,12 @@ export interface components {
                 action: string;
                 /** Format: uuid */
                 agentId?: string | null;
+                /**
+                 * @description Whether the caller may change or delete this rule: whoever manages it and, for a
+                 *     rule of one agent, the agent too. The role's permission (`settings:write`) is
+                 *     checked apart from this.
+                 */
+                canManage: boolean;
                 /** Format: date-time */
                 createdAt: string;
                 enabled: boolean;
@@ -6910,13 +6997,14 @@ export interface components {
                 createdAt: string;
                 enabled: boolean;
                 /**
-                 * @description Stored variable values. Never serialized: responses carry only names and a
-                 *     `hasValue` flag (AGENTS.md rule 4). Read the field directly for the launcher
-                 *     payload and for update merging.
+                 * @description Stored variable values are never returned: a response has the names and a `hasValue`
+                 *     flag.
                  */
                 env?: {
                     [key: string]: components["schemas"]["EnvVarState"];
                 };
+                /** @description The variable sets its workers get. Only set by the list. */
+                envMappingIds?: string[] | null;
                 executionDriver: string;
                 harnessKind: string;
                 /** Format: uuid */
@@ -6946,6 +7034,28 @@ export interface components {
                 updatedAt: string;
                 visibility: string;
             }[];
+            /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
+            nextCursor?: string | null;
+            /**
+             * Format: int64
+             * @description Number of items available to this request after filtering.
+             */
+            total: number;
+        };
+        /**
+         * @description The shared list envelope. `total` counts the items available to this request after
+         *     access filtering; sources that cap their query report the size of that window.
+         */
+        Page_WorkerProfileView: {
+            /** @description Items on this page, in the endpoint's documented order. */
+            items: (components["schemas"]["WorkerProfile"] & {
+                /**
+                 * @description Whether the caller may change, delete, start or stop this setup: its owner, a lead of
+                 *     the team that owns it, or an Owner or Admin. The role's permission (`settings:write`)
+                 *     is checked apart from this.
+                 */
+                canManage: boolean;
+            })[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
             nextCursor?: string | null;
             /**
@@ -7142,7 +7252,7 @@ export interface components {
             kind: string;
             /**
              * Format: date-time
-             * @description When the provider was last tested; `None` when never, or since its base URL or
+             * @description When the provider was last tested; `null` when never, or since its base URL or
              *     credential changed.
              */
             lastTestAt?: string | null;
@@ -7163,7 +7273,10 @@ export interface components {
             updatedAt: string;
             visibility: string;
         };
-        /** @description Explicit endpoint feature flags. "OpenAI-compatible" is not a guarantee. */
+        /**
+         * @description Explicit endpoint feature flags. "OpenAI-compatible" is not a guarantee. They describe
+         *     the endpoint; a run does not use them yet.
+         */
         ProviderCompat: {
             chatCompletions?: boolean;
             embeddings?: boolean;
@@ -7252,6 +7365,12 @@ export interface components {
             usedBy: string[];
         };
         ProviderView: {
+            /**
+             * @description Whether the caller may change or delete this provider: its owner, a lead of the team
+             *     that owns it, or an Owner or Admin. The role's permission (`providers:write`) is
+             *     checked apart from this.
+             */
+            canManage: boolean;
             capabilities: unknown;
             config: unknown;
             /** Format: date-time */
@@ -7269,13 +7388,13 @@ export interface components {
             updatedAt: string;
             visibility: string;
         };
-        /** @description The licence summary served without authentication by `GET /api/v1/meta`. */
+        /** @description The license summary served without authentication by `GET /api/v1/meta`. */
         PublicLicense: {
             /** @description Licensed features this release ships. */
             availableFeatures: string[];
             /** @description `community`, `enterprise`, … */
             tier: string;
-            /** @description False for community, invalid or fully expired licences. */
+            /** @description False for community, invalid or fully expired licenses. */
             valid: boolean;
         };
         QueueItemInput: {
@@ -7530,7 +7649,11 @@ export interface components {
             reason?: string | null;
             /** Format: uuid */
             responsibilityId: string;
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description Always absent. An occurrence admits work, which starts its run later: find the run
+             *     through the work items of the responsibility.
+             */
             runId?: string | null;
             /** Format: date-time */
             scheduledAt: string;
@@ -7608,7 +7731,7 @@ export interface components {
             files: components["schemas"]["ReviewFile"][];
             /**
              * Format: int32
-             * @description Changed files beyond [`MAX_FILES`], not listed.
+             * @description Changed files beyond the first 300, not listed.
              */
             filesOmitted?: number;
             /** @description The reviewed object: the staged tree of a commit, else the head commit. */
@@ -7694,9 +7817,9 @@ export interface components {
         /** @description The aggregate of one code host instance. */
         Segment: {
             aggregate: components["schemas"]["Aggregate"];
-            /** @description `github`, `gitlab`, or `None` for tasks that name no code host. */
+            /** @description `github`, `gitlab`, or `null` for tasks that name no code host. */
             codeHost?: string | null;
-            /** @description The instance's origin. `None` when the task's records do not name one. */
+            /** @description The instance's origin. `null` when the task's records do not name one. */
             instance?: string | null;
         };
         SelfLearningListQuery: {
@@ -7883,7 +8006,7 @@ export interface components {
         };
         /** @description One artifact a step declares it stores. */
         StepArtifact: {
-            /** @description One of [`ARTIFACT_KINDS`]. */
+            /** @description `finding_set`, `inventory`, `report`, `plan` or `verification_result`. */
             kind: string;
             /** @description Its name within the step's execution. */
             name: string;
@@ -7903,7 +8026,7 @@ export interface components {
             /**
              * Format: int64
              * @description Time a person spent on the task. Not observed by the platform, so always
-             *     `None`; it is never derived from waiting.
+             *     `null`; it is never derived from waiting.
              */
             activeHumanSeconds?: number | null;
             /** Format: int32 */
@@ -7912,7 +8035,7 @@ export interface components {
             codeHost?: string | null;
             /**
              * Format: int32
-             * @description Commits a person added to the change. Not read from the code host: `None`.
+             * @description Commits a person added to the change. Not read from the code host: `null`.
              */
             correctiveEdits?: number | null;
             cost: components["schemas"]["Cost"];
@@ -7948,7 +8071,7 @@ export interface components {
             /**
              * Format: int64
              * @description From the first start to the end of the first attempt that left a change
-             *     request. `None`: no attempt has.
+             *     request. `null`: no attempt has.
              */
             firstResultSeconds?: number | null;
             /** Format: int64 */
@@ -8190,7 +8313,7 @@ export interface components {
             /** @description Whether this team is the resource's owning team. */
             isOwnerTeam: boolean;
             name: string;
-            /** @description Display name of the owning user, or `None` when the resource has no user owner. */
+            /** @description Display name of the owning user, or `null` when the resource has no user owner. */
             ownerName?: string | null;
             /** Format: uuid */
             ownerTeamId?: string | null;
@@ -8448,6 +8571,12 @@ export interface components {
             action: string;
             /** Format: uuid */
             agentId?: string | null;
+            /**
+             * @description Whether the caller may change or delete this rule: whoever manages it and, for a
+             *     rule of one agent, the agent too. The role's permission (`settings:write`) is
+             *     checked apart from this.
+             */
+            canManage: boolean;
             /** Format: date-time */
             createdAt: string;
             enabled: boolean;
@@ -8481,7 +8610,7 @@ export interface components {
             lastFiredAt?: string | null;
             /**
              * Format: date-time
-             * @description The occurrence that started it. `last_fired_at` also moves when one is skipped.
+             * @description The occurrence that started it. `lastFiredAt` also moves when one is skipped.
              */
             lastRunAt?: string | null;
             /**
@@ -8562,6 +8691,12 @@ export interface components {
             definition?: components["schemas"]["AgentDefinition"] | null;
             description?: string | null;
             /**
+             * Format: date-time
+             * @description The agent's `updatedAt` as the client read it. A change of its
+             *     name, description or labels makes no version. When it changed since, the update is refused with 409 instead of overwriting the other change.
+             */
+            expectedUpdatedAt?: string | null;
+            /**
              * Format: int32
              * @description The agent version this edit started from. When given and the agent has a newer
              *     version by now, the update is refused with 409 instead of overwriting it.
@@ -8582,6 +8717,12 @@ export interface components {
             config?: unknown;
             /** @description Replacement credential. Omit to keep the current secret. */
             credential?: string | null;
+            /**
+             * Format: date-time
+             * @description The connection's `updatedAt` as the client read it. When it changed since, the
+             *     update is refused with 409 instead of overwriting the other change.
+             */
+            expectedUpdatedAt?: string | null;
             name?: string | null;
             scopes?: string[] | null;
         };
@@ -8602,6 +8743,12 @@ export interface components {
             config?: unknown;
             credential?: string | null;
             enabled?: boolean | null;
+            /**
+             * Format: date-time
+             * @description The provider's `updatedAt` as the client read it. When it changed since, the
+             *     update is refused with 409 instead of overwriting the other change.
+             */
+            expectedUpdatedAt?: string | null;
             name?: string | null;
         };
         UpdateSelfLearningRequest: {
@@ -8718,7 +8865,7 @@ export interface components {
         };
         /** @description One piece of work with its attempts and every transition it went through. */
         WorkDetail: {
-            /** @description Oldest first. Empty while nothing runs a work contract. */
+            /** @description Oldest first. Empty until the first attempt starts. */
             attempts: components["schemas"]["WorkAttempt"][];
             /**
              * @description Whether each attempt met the work contract, decided from the control plane's
@@ -8905,13 +9052,14 @@ export interface components {
             createdAt: string;
             enabled: boolean;
             /**
-             * @description Stored variable values. Never serialized: responses carry only names and a
-             *     `hasValue` flag (AGENTS.md rule 4). Read the field directly for the launcher
-             *     payload and for update merging.
+             * @description Stored variable values are never returned: a response has the names and a `hasValue`
+             *     flag.
              */
             env?: {
                 [key: string]: components["schemas"]["EnvVarState"];
             };
+            /** @description The variable sets its workers get. Only set by the list. */
+            envMappingIds?: string[] | null;
             executionDriver: string;
             harnessKind: string;
             /** Format: uuid */
@@ -8940,6 +9088,15 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             visibility: string;
+        };
+        /** @description A worker setup, with what the caller may do with it. */
+        WorkerProfileView: components["schemas"]["WorkerProfile"] & {
+            /**
+             * @description Whether the caller may change, delete, start or stop this setup: its owner, a lead of
+             *     the team that owns it, or an Owner or Admin. The role's permission (`settings:write`)
+             *     is checked apart from this.
+             */
+            canManage: boolean;
         };
         WorkerReadiness: {
             /**
@@ -9122,9 +9279,8 @@ export interface components {
             outcomes?: string[];
             /**
              * @description The shape of a small object this step hands to the steps after it, reported
-             *     with its outcome through the `report_outcome` tool (#610). A closed subset of
-             *     JSON Schema: see [`crate::step_data`]. A step with a schema needs outcomes,
-             *     and counts as failed when it succeeds without reporting the object.
+             *     with its outcome through the `report_outcome` tool. A closed subset of
+             *     JSON Schema. A step with a schema needs outcomes, and counts as failed when it succeeds without reporting the object.
              */
             outputSchema?: Record<string, never> | null;
             position?: components["schemas"]["WorkflowPosition"] | null;
@@ -9736,13 +9892,19 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["A2aPublishRequest"];
+            };
+        };
         responses: {
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["A2aPublication"];
+                };
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
@@ -10557,13 +10719,19 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["A2aPublishRequest"];
+            };
+        };
         responses: {
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["A2aPublication"];
+                };
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
@@ -12274,7 +12442,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_EnvMapping"];
+                    "application/json": components["schemas"]["Page_EnvMappingView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -12312,7 +12480,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EnvMapping"];
+                    "application/json": components["schemas"]["EnvMappingView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -12367,9 +12535,20 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Any fields of the variable set to change */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EnvMappingRequest"];
+                "application/json": {
+                    description?: string;
+                    /**
+                     * Format: date-time
+                     * @description PATCH only: the item's `updatedAt` as the client read it. When it changed since, the
+                     *     update is refused with 409 instead of overwriting the other change.
+                     */
+                    expectedUpdatedAt?: string | null;
+                    mappings?: unknown;
+                    name?: string;
+                };
             };
         };
         responses: {
@@ -12378,7 +12557,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EnvMapping"];
+                    "application/json": components["schemas"]["EnvMappingView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -13269,9 +13448,48 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Any fields of the output to change */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["OutputRequest"];
+                "application/json": {
+                    /** Format: uuid */
+                    agentId?: string | null;
+                    /**
+                     * @description Multiple agent targets. Takes precedence over the legacy `agentId`. On update, `[]`
+                     *     removes them; a null `agentId` does not.
+                     */
+                    agentIds?: string[];
+                    /** @description Telegram bot token. Write-only; never returned, logged or published in events. */
+                    botToken?: string | null;
+                    /** @description Numeric Telegram user/group/channel id (for example `-100…`). */
+                    chatId?: string | null;
+                    /**
+                     * @description Non-secret S3 settings: bucket, endpoint, region, keyPrefix, pathStyle, etc. On
+                     *     update, absent or `null` keeps the stored settings and an object replaces them.
+                     */
+                    config?: unknown;
+                    enabled?: boolean;
+                    events?: string[];
+                    /**
+                     * Format: date-time
+                     * @description PATCH only: the item's `updatedAt` as the client read it. When it changed since, the
+                     *     update is refused with 409 instead of overwriting the other change.
+                     */
+                    expectedUpdatedAt?: string | null;
+                    kind?: string;
+                    /** @description Optional numeric Telegram forum topic id. */
+                    messageThreadId?: string | null;
+                    name?: string;
+                    /** @description S3 credential as JSON: `{ accessKeyId, secretAccessKey, sessionToken? }`. */
+                    s3Credential?: string | null;
+                    /** @description SMTP credential as JSON: `{ username, password }`. Write-only. */
+                    smtpCredential?: string | null;
+                    /** Format: uuid */
+                    teamId?: string | null;
+                    template?: string | null;
+                    /** @description Incoming webhook / target URL for webhook kinds. Write-only; never returned. */
+                    webhookUrl?: string | null;
+                };
             };
         };
         responses: {
@@ -14267,9 +14485,13 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description The name or permissions to change */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RoleRequest"];
+                "application/json": {
+                    name?: string;
+                    permissions?: string[];
+                };
             };
         };
         responses: {
@@ -17116,7 +17338,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_WorkerProfile"];
+                    "application/json": components["schemas"]["Page_WorkerProfileView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -17154,7 +17376,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkerProfile"];
+                    "application/json": components["schemas"]["WorkerProfileView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -17208,7 +17430,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkerProfile"];
+                    "application/json": components["schemas"]["WorkerProfileView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -17309,7 +17531,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkerProfile"];
+                    "application/json": components["schemas"]["WorkerProfileView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -17365,7 +17587,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkerProfile"];
+                    "application/json": components["schemas"]["WorkerProfileView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -17393,7 +17615,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkerProfile"];
+                    "application/json": components["schemas"]["WorkerProfileView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

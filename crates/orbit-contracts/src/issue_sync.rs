@@ -49,17 +49,6 @@ impl SyncState {
             Self::NeedsReview => "needs_review",
         }
     }
-
-    /// The state to show for several operations: the one that most needs attention.
-    pub fn worst(states: impl IntoIterator<Item = Self>) -> Option<Self> {
-        let rank = |s: &Self| match s {
-            Self::NeedsReview => 3,
-            Self::Failed => 2,
-            Self::Pending => 1,
-            Self::Synchronized => 0,
-        };
-        states.into_iter().max_by_key(rank)
-    }
 }
 
 /// One operation's progress, as the API returns it.
@@ -383,16 +372,5 @@ mod tests {
             )
         );
         assert!(plan("done").1.iter().all(|l| l != "bug"));
-    }
-
-    #[test]
-    fn the_state_that_needs_attention_most_wins() {
-        use SyncState::*;
-        assert_eq!(SyncState::worst([Synchronized, Pending]), Some(Pending));
-        assert_eq!(
-            SyncState::worst([Failed, NeedsReview, Pending]),
-            Some(NeedsReview)
-        );
-        assert_eq!(SyncState::worst([]), None);
     }
 }

@@ -120,7 +120,7 @@ export function WorkerCard({
 }) {
   // Launching, editing, bootstrapping, enabling and deleting a worker setup, and stopping
   // its workers, need a role that can change settings. Others read the row.
-  const canManage = useCan("settings:write").allowed;
+  const canManage = useCan("settings:write", profile.canManage).allowed;
   const scoped = (profile as WorkerProfile & { agentScope?: string }).agentScope === "selected";
   const tagState = pinnedTagState(profile.imageTag, platformVersion);
   const shownTag = profile.imageTag || platformVersion || "platform tag";

@@ -535,7 +535,6 @@ pub async fn offline(
     auth: WorkerAuth,
     Path(worker_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let _ = active_profile(&state, &auth).await?;
     // Only the token that owns the worker record may remove it; anything else looks
     // like a missing worker.
     let removed = state
@@ -553,7 +552,8 @@ pub async fn heartbeat(
     auth: WorkerAuth,
     crate::extract::ApiJson(body): crate::extract::ApiJson<HeartbeatRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let _ = active_profile(&state, &auth).await?;
+    // Also on a disabled setup: its worker takes nothing new, but what it holds goes on,
+    // and without a heartbeat the reaper would end that as lost.
     let harnesses = intersect_harnesses(&auth, &body.harnesses);
     let boot_started_at = body.boot_started_at;
     let outcome = state
@@ -577,6 +577,16 @@ pub async fn heartbeat(
         return Err(ApiError::conflict(
             "worker id is already registered by another worker token",
         ));
+    }
+    // Before anything that can fail: only this heartbeat names the runs it ended.
+    for execution in &outcome.failed_executions {
+        crate::background::report_ended_execution(
+            &state,
+            execution,
+            "worker restarted; execution marked failed",
+            &orbit_store::workers::worker_restarted_error(),
+        )
+        .await;
     }
     // What the worker says of itself (#703): shown to operators, never trusted beyond
     // what the claim credits. Stored as parsed, so an unknown name is already gone.
@@ -609,15 +619,6 @@ pub async fn heartbeat(
             crate::background::EXECUTION_LEASE_SECONDS,
         )
         .await?;
-    for execution in &outcome.failed_executions {
-        crate::background::report_ended_execution(
-            &state,
-            execution,
-            "worker restarted; execution marked failed",
-            &orbit_store::workers::worker_restarted_error(),
-        )
-        .await;
-    }
     state.metrics.worker_heartbeat();
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1273,12 +1274,7 @@ async fn keep_code_host_reads(
     {
         return Ok(());
     }
-    let catalog = state
-        .store
-        .get_connector_by_slug(org_id, slug)
-        .await?
-        .map(|connector| connector.capabilities)
-        .unwrap_or_default();
+    let catalog = connector_catalog(&state.store, org_id, slug).await?;
     for binding in spec
         .connectors
         .iter_mut()
@@ -1327,13 +1323,11 @@ async fn refuse_code_host_credentials(
     // own connection: a token of a second GitHub or GitLab connection writes to the
     // same host just as well.
     let mut credentials = Vec::new();
-    for row in state.store.list_connections(org_id, None).await? {
-        if row.connector_slug != policy.host.as_str() {
-            continue;
-        }
-        let Some(reference) = row.connection.credential_ref else {
-            continue;
-        };
+    for (connection_id, reference) in state
+        .store
+        .connection_credentials(org_id, policy.host.as_str())
+        .await?
+    {
         match state
             .store
             .get_secret_value_for_org(org_id, &reference)
@@ -1344,9 +1338,9 @@ async fn refuse_code_host_credentials(
             // The run's own connection must be readable: its credential is the one
             // most likely to be carried. A secret of another connection that cannot
             // be read cannot be handed out either, and must not fail this run.
-            Err(error) if row.connection.id == policy.connection_id => return Err(error.into()),
+            Err(error) if connection_id == policy.connection_id => return Err(error.into()),
             Err(error) => tracing::warn!(
-                connection_id = %row.connection.id,
+                %connection_id,
                 error = %error,
                 "could not read a connection's credential while checking a policy run's environment"
             ),
@@ -1665,14 +1659,13 @@ async fn resolve_team_env(
         // connector bindings. Gh/glab are worker tools, so without the agent bindings a
         // normal (non-team) execution had no GH_TOKEN even though the connection was
         // configured and `allowGh` was on.
-        let connection_ids: std::collections::BTreeSet<Uuid> = team_ids(execution, "connectionIds")
-            .into_iter()
-            .chain(
-                spec.connectors
-                    .iter()
-                    .filter_map(|binding| binding.connection_id),
-            )
-            .collect();
+        // Each tool takes one token, with the host it belongs to: from the agent's own
+        // bindings first, in their order, then from the team's connections. Two GitHub
+        // connections would otherwise mix one's token with the other's host.
+        let mut served: Vec<String> = Vec::new();
+        let connection_ids = (spec.connectors.iter())
+            .filter_map(|binding| binding.connection_id)
+            .chain(team_ids(execution, "connectionIds"));
         for connection_id in connection_ids {
             // A connection or secret that is gone gives no variable; any other failure
             // fails the request (storage errors stay transient), never a shorter list
@@ -1689,7 +1682,8 @@ async fn resolve_team_env(
             // read: any other binding gets its credential through the broker's lease.
             let hands_out = (profile.allow_gh && row.connector_slug == "github")
                 || (profile.allow_glab && row.connector_slug == "gitlab");
-            if !hands_out {
+            // A disabled connection gives nothing here either, as in the broker.
+            if !hands_out || served.contains(&row.connector_slug) || !row.connection.is_usable() {
                 continue;
             }
             let Some(reference) = row.connection.credential_ref.as_deref() else {
@@ -1707,6 +1701,7 @@ async fn resolve_team_env(
                 continue;
             };
             let token = secret.expose().to_string();
+            served.push(row.connector_slug.clone());
             if profile.allow_glab && row.connector_slug == "gitlab" {
                 let host = cli_host(
                     &row.connection,
@@ -2054,17 +2049,20 @@ pub async fn store_artifact(
     }
     let admitted = admit(&body.kind, body.version, &body.content).map_err(artifact_refused)?;
     let step = state.store.team_step_by_execution(execution.id).await?;
+    let run = match &step {
+        Some(step) => Some(
+            state
+                .store
+                .get_team_run(execution.org_id, step.run_id)
+                .await?,
+        ),
+        None => None,
+    };
     // A step of a workflow stores what its node declares, as the run froze it, and
     // nothing else: the name with the kind.
-    if let Some(node) = step.as_ref().and_then(|step| step.node_id.as_deref()) {
-        let run = state
-            .store
-            .get_team_run(
-                execution.org_id,
-                step.as_ref().map(|s| s.run_id).unwrap_or_default(),
-            )
-            .await?;
-        let declared = crate::team_runs::run_definition(&run)
+    let node = step.as_ref().and_then(|step| step.node_id.as_deref());
+    if let (Some(node), Some(run)) = (node, &run) {
+        let declared = crate::team_runs::run_definition(run)
             .and_then(|definition| definition.workflow)
             .and_then(|workflow| workflow.node(node).map(|node| node.artifacts.clone()))
             .unwrap_or_default();
@@ -2106,11 +2104,8 @@ pub async fn store_artifact(
     // The contract's attempt is in the input of the run that was started from it:
     // for a step that is its team's run, which is the one the completion decision
     // reads (ADR 0028); otherwise the execution's own.
-    let carried = match &step {
-        Some(step) => state
-            .store
-            .get_team_run(execution.org_id, step.run_id)
-            .await?
+    let carried = match &run {
+        Some(run) => run
             .input
             .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
             .cloned(),
@@ -2367,8 +2362,7 @@ async fn record_refused_credential(
         state
             .store
             .set_connection_check(
-                execution.org_id,
-                connection_id,
+                &connection,
                 false,
                 "The service refused the credential (401) during a run.",
             )
@@ -2941,8 +2935,7 @@ pub async fn decision(
     let (calls, tokens_used) = state
         .store
         .decision_budget_used(auth.org_id, execution_id)
-        .await
-        .unwrap_or((0, 0));
+        .await?;
     if calls >= i64::from(settings.max_calls_per_execution)
         || tokens_used >= i64::from(settings.max_tokens_per_execution)
     {
@@ -2993,7 +2986,7 @@ pub async fn decision(
     };
     let provider = match state.store.get_provider(auth.org_id, provider_id).await {
         Ok(provider) => provider,
-        Err(_) => {
+        Err(orbit_store::StoreError::NotFound(_)) => {
             return Ok(Json(
                 record_decision_response(
                     &state,
@@ -3013,6 +3006,7 @@ pub async fn decision(
                 .await?,
             ))
         }
+        Err(error) => return Err(error.into()),
     };
     if !provider.enabled
         || ProviderKind::parse(&provider.kind) != Some(ProviderKind::OpenAiCompatible)
@@ -3185,22 +3179,25 @@ enum Claim {
     New,
 }
 
-/// A profile-bound worker only works for the agents its profile covers. A legacy
-/// profile scoped to selected agents with none on its list serves no agent for new work
-/// (`profile_serves_no_agent`), but keeps reporting on executions it claimed before the
-/// upgrade, when an empty list still meant every agent: otherwise the reaper would end
-/// them.
+/// A profile-bound worker only works for the agents its profile covers, and takes nothing
+/// new while the profile is disabled. What it holds it may finish and report, also when the
+/// profile was disabled or the agent taken off its list since: otherwise the reaper would
+/// end the run as lost and its result would be thrown away.
 async fn ensure_agent_in_profile(
     state: &AppState,
     auth: &WorkerAuth,
     agent_id: Uuid,
     claim: Claim,
 ) -> Result<(), ApiError> {
-    if let Some(profile) = active_profile(state, auth).await? {
-        let held_by_legacy_profile = claim == Claim::Held && profile_serves_no_agent(&profile);
-        if profile.agent_scope == "selected"
+    let profile = match (claim, auth.profile_id) {
+        (Claim::New, _) => active_profile(state, auth).await?,
+        (Claim::Held, None) => None,
+        (Claim::Held, Some(id)) => Some(state.store.get_worker_profile(auth.org_id, id).await?),
+    };
+    if let Some(profile) = profile {
+        if claim == Claim::New
+            && profile.agent_scope == "selected"
             && !profile.agent_ids.contains(&agent_id)
-            && !held_by_legacy_profile
         {
             return Err(ApiError::forbidden(
                 "execution agent is outside this worker setup",
@@ -4026,6 +4023,12 @@ async fn resolve_mapped_value(
             }
             Err(error) => return Err(error.into()),
         };
+        if !connection.is_usable() {
+            return Err(ApiError::conflict(format!(
+                "environment variable {env_var}: connection '{}' is {}",
+                connection.name, connection.status
+            )));
+        }
         connection.credential_ref.ok_or_else(|| {
             ApiError::conflict(format!(
                 "environment variable {env_var}: connection '{}' has no credential",

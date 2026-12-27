@@ -43,11 +43,8 @@ pub(super) fn named_project(
     config: &GitLabClientConfig,
     args: &Value,
 ) -> Option<String> {
-    if ["project", "projectId"]
-        .into_iter()
-        .any(|key| args[key].is_string())
-    {
-        return config.project(args).ok();
+    if gitlab::names_project(args) {
+        return config.project_to_resolve(args).ok();
     }
     let requested = args.get("repository").and_then(Value::as_str);
     let (_, id, repo) = state.repo_target(requested, binding.connection.id).ok()?;
@@ -87,15 +84,17 @@ pub(super) async fn resolve<'a>(
         .map_err(anyhow::Error::msg)?;
     let merge_request = tool.capability == "merge_requests.create";
     let requested = args.get("repository").and_then(Value::as_str);
+    if merge_request || tool.capability == DELIVER {
+        // A title or draft that cannot be sent is refused before a review and a receipt.
+        gitlab::merge_request_title(args).map_err(anyhow::Error::msg)?;
+    }
 
     // The project as the agent or the checkout names it, then as the instance knows it.
     // A merge request without a project argument is for the run's checkout.
-    let explicit = merge_request
-        && ["project", "projectId"]
-            .into_iter()
-            .any(|key| args[key].is_string());
+    let explicit = merge_request && gitlab::names_project(args);
     let (named, checkout) = if explicit {
-        (config.project(args).map_err(anyhow::Error::msg)?, None)
+        let named = config.project_to_resolve(args);
+        (named.map_err(anyhow::Error::msg)?, None)
     } else {
         let (root, id, repo) = state
             .repo_target(requested, binding.connection.id)
@@ -109,7 +108,7 @@ pub(super) async fn resolve<'a>(
             .or_else(|| config.default_project.clone())
             .ok_or_else(|| anyhow::anyhow!("no repository is configured for this workspace"))?;
         let named = config
-            .project(&json!({ "project": name }))
+            .project_to_resolve(&json!({ "project": name }))
             .map_err(anyhow::Error::msg)?;
         (named, Some(root))
     };
@@ -261,6 +260,9 @@ const PROJECT_CHANGED: &str =
     "The GitLab project identity or path changed. Check the configured project and request a new review.";
 const BRANCH_CHANGED: &str =
     "A reviewed GitLab branch moved. Review the current commits before retrying.";
+/// A combined delivery cannot be asked again: its base is the one of the checkout.
+pub(super) const DELIVERY_BASE_CHANGED: &str =
+    "The base branch moved while the review was open. Nothing was committed or sent. Use the separate commit, push and request tools.";
 
 pub(super) fn refusal(error: &anyhow::Error) -> Option<CallError> {
     use gitlab::ReviewError::Refused;
@@ -282,7 +284,7 @@ pub(super) fn refusal(error: &anyhow::Error) -> Option<CallError> {
 }
 
 #[derive(Debug)]
-struct RecheckFailure(&'static str);
+pub(super) struct RecheckFailure(pub(super) &'static str);
 impl std::fmt::Display for RecheckFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
@@ -290,7 +292,8 @@ impl std::fmt::Display for RecheckFailure {
 }
 
 /// Before the approval is spent: the id still names the reviewed project under the
-/// reviewed path, and for a merge request both branches still point where they did.
+/// reviewed path, for a merge request both branches still point where they did, and for a
+/// combined delivery the base does.
 pub(super) async fn still_current(
     state: &BrokerState,
     tool: &ToolSpec,
@@ -315,6 +318,15 @@ pub(super) async fn still_current(
                 .map_err(anyhow::Error::msg)?;
             anyhow::ensure!(&head == expected, RecheckFailure(BRANCH_CHANGED));
         }
+    }
+    if change.operation == DELIVER {
+        let base = gitlab::branch_head(&state.http, config, id, &change.base)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            base == change.base_sha,
+            RecheckFailure(DELIVERY_BASE_CHANGED)
+        );
     }
     Ok(())
 }

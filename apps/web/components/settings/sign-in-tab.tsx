@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
 import { toast } from "sonner";
 
@@ -21,13 +21,11 @@ import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ACCESS_ROUTES, BUILTIN_ORG_ROLES, orgRoleLabel } from "@/lib/access";
 import { api } from "@/lib/api";
-import { unwrap, useMeta } from "@/lib/queries";
+import { queryKeys, unwrap, useMeta, useOidcSettings } from "@/lib/queries";
 import { changedSignInSettings, signInForm, type SignInForm } from "@/lib/sign-in-settings";
 import { errorMessage, type components } from "@orbit/api-client";
 
 type OidcSettings = components["schemas"]["OidcSettings"];
-
-const oidcQueryKey = ["settings", "oidc"] as const;
 
 /** First sign-in must never hand out ownership. */
 const SSO_DEFAULT_ROLES = BUILTIN_ORG_ROLES.filter((role) => role !== "owner");
@@ -114,10 +112,7 @@ export function SignInTab({
 }
 
 function OidcSettingsForm({ onSaved }: { onSaved: (at: Date) => void }) {
-  const settings = useQuery({
-    queryKey: oidcQueryKey,
-    queryFn: async () => unwrap(await api.GET("/api/v1/settings/oidc")),
-  });
+  const settings = useOidcSettings();
 
   // Only without data: a later read that fails must not take a half-filled form away.
   if (settings.isError && !settings.data) {
@@ -179,7 +174,7 @@ function OidcSettingsEditor({
       ),
     onSuccess: (saved, edited) => {
       setInitial(edited);
-      queryClient.setQueryData(oidcQueryKey, saved);
+      queryClient.setQueryData(queryKeys.oidcSettings, saved);
       onSaved(new Date());
       toast.success("Sign-in settings saved");
     },

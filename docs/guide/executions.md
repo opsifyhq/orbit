@@ -63,7 +63,7 @@ you can see, the next one first: what it runs, how often and the next run. **Las
 the latest run it started and shows that run's status. You need
 `agents:read`. With `triggers:write` you can **Pause** a schedule here when it is yours or when
 you manage the agent or team it runs. A schedule that a person made runs as that person, so only
-its owner, a lead of its team, an Owner or an Admin can **Resume** it. Pausing asks first. It stops new runs only: a run the schedule already started goes on, and
+its owner, a Manager of its team, an Owner or an Admin can **Resume** it. Pausing asks first. It stops new runs only: a run the schedule already started goes on, and
 you cancel that on its own page.
 Saving the agent or team does not resume a schedule that a person paused.
 
@@ -230,7 +230,7 @@ remain expanded by default and can be collapsed.
 ## Team runs
 
 **Executions → Team runs** (`/agent-teams/runs`) lists team runs with a filter field
-(task, team or status) and a **Show runs** switch: Active, Archived or All. A team run
+(task, team or status) and a **Show runs** switch: Not archived, Archived or All. A team run
 page leads with the team's **Result**: the output of the run, as the last step returned
 it. While the run is going it shows "Result so far" from the last step that finished, and
 says which step that is. Below it the page shows the task, the team, repository, created,
@@ -276,5 +276,5 @@ and subagent versions, skill hashes, policy IDs and digest, model and worker
 setup across runs. **Not recorded** means the worker or platform did not establish
 the value. The record captures the first resolved context per dispatch attempt.
 It cannot prove which binary ran or what a remote service did. The CLI warning
-means a direct token was injected. Use broker-only profiles for governed writes.
+means a direct token was injected. Use broker-only worker setups for governed writes.
 Older executions and work that never reached dispatch have no manifest.

@@ -13,10 +13,10 @@ use orbit_security::{new_secret_ref, AuthContext, Permission, SecretValue};
 use orbit_store::{Output, OutputDelivery};
 
 use crate::audit;
-use crate::error::ApiError;
+use crate::error::{ApiError, Found};
 use crate::output_delivery::{deliver, guard_credential, redact_urls, with_note};
 use crate::paging::{Page, PageQuery};
-use crate::patch::{merge_patch, parse_patch};
+use crate::patch::{merge_patch, parse_patch, refuse_stale};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
@@ -60,6 +60,10 @@ pub struct OutputRequest {
     pub template: Option<String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// PATCH only: the item's `updatedAt` as the client read it. When it changed since, the
+    /// update is refused with 409 instead of overwriting the other change.
+    #[serde(default)]
+    pub expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 fn default_enabled() -> bool {
@@ -322,7 +326,7 @@ async fn load_managed_output(
     }
     // A caller who cannot even see the target gets the same 404 as for a missing output.
     if (output.agent_ids.is_empty() && output.team_id.is_none())
-        || !output_target_visible(state, auth, access, &output).await
+        || !output_target_visible(state, auth, access, &output).await?
     {
         return Err(ApiError::not_found("output"));
     }
@@ -335,26 +339,27 @@ async fn output_target_visible(
     auth: &AuthContext,
     access: &crate::access::AccessScope,
     output: &Output,
-) -> bool {
+) -> Result<bool, ApiError> {
     for agent_id in &output.agent_ids {
-        if let Ok(agent) = state.store.get_agent(auth.org_id, *agent_id).await {
-            if access.can_view(agent.owner_user_id, agent.owner_team_id, &agent.visibility) {
-                return true;
-            }
+        let agent = state.store.get_agent(auth.org_id, *agent_id).await;
+        if agent.found()?.is_some_and(|agent| {
+            access.can_view(agent.owner_user_id, agent.owner_team_id, &agent.visibility)
+        }) {
+            return Ok(true);
         }
     }
     if !output.agent_ids.is_empty() {
-        return false;
+        return Ok(false);
     }
     if let Some(team_id) = output.team_id {
-        return match state.store.get_agent_team(auth.org_id, team_id).await {
-            Ok(team) => access.can_view(team.owner_user_id, team.owner_team_id, &team.visibility),
-            Err(_) => false,
-        };
+        let team = state.store.get_agent_team(auth.org_id, team_id).await;
+        return Ok(team.found()?.is_some_and(|team| {
+            access.can_view(team.owner_user_id, team.owner_team_id, &team.visibility)
+        }));
     }
     // Org-wide outputs carry no secrets in the view and describe a data flow every
     // member's runs are subject to, so they stay listed for everyone with settings:read.
-    true
+    Ok(true)
 }
 
 #[utoipa::path(get, path = "/api/v1/outputs", tag = "outputs", params(PageQuery), responses((status = 200, body = Page<OutputView>)))]
@@ -409,7 +414,7 @@ pub async fn deliveries(
     auth.require(Permission::SettingsRead)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let output = state.store.get_output(auth.org_id, output_id).await?;
-    if !access.is_privileged() && !output_target_visible(&state, &auth, &access, &output).await {
+    if !access.is_privileged() && !output_target_visible(&state, &auth, &access, &output).await? {
         return Err(ApiError::not_found("output"));
     }
     // The store leaves out a run the caller cannot see. An organization-wide output
@@ -436,7 +441,7 @@ pub async fn deliveries(
             OutputDeliveryView::from_delivery(delivery, named && auth.can(page))
         })
         .collect();
-    Ok(Json(Page::from_window(items, &query, 50)?))
+    Ok(Json(Page::from_vec(items, &query, 50)?))
 }
 
 /// The request's `config`: `None` when absent or `null`, an object as given, anything
@@ -571,7 +576,14 @@ fn smtp_endpoint(
         })
 }
 
-#[utoipa::path(patch, path = "/api/v1/outputs/{output_id}", tag = "outputs", request_body = OutputRequest, responses((status = 200, body = OutputView)))]
+crate::handlers::partial_body!(
+    /// The PATCH body of an output, for the OpenAPI document only: the fields of
+    /// [`OutputRequest`], none required (one left out keeps its stored value).
+    UpdateOutputRequest,
+    OutputRequest
+);
+
+#[utoipa::path(patch, path = "/api/v1/outputs/{output_id}", tag = "outputs", request_body(content = inline(UpdateOutputRequest), description = "Any fields of the output to change"), responses((status = 200, body = OutputView)))]
 pub async fn update(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -591,7 +603,13 @@ pub async fn update(
     let mut merged = merge_patch(
         stored_output_request(&existing),
         patch,
-        &["webhookUrl", "botToken", "s3Credential", "smtpCredential"],
+        &[
+            "webhookUrl",
+            "botToken",
+            "s3Credential",
+            "smtpCredential",
+            "expectedUpdatedAt",
+        ],
     )?;
     if let Some(object) = merged.as_object_mut() {
         if patch_sets_agent_ids {
@@ -602,6 +620,7 @@ pub async fn update(
         }
     }
     let body: OutputRequest = parse_patch(merged)?;
+    refuse_stale(body.expected_updated_at, existing.updated_at, "output")?;
     let (name, events, kind, telegram) = validated(&body)?;
     let target_agents = if body.agent_ids.is_empty() {
         body.agent_id.into_iter().collect::<Vec<_>>()

@@ -708,30 +708,58 @@ fn valid_repository_name(connector: &str, repo: &str) -> bool {
     depth_ok && segments.iter().all(plain) && !repo.starts_with('-')
 }
 
-fn validate_repo(connection: &WorkerConnection, repo: &str) -> anyhow::Result<()> {
+/// Refuse a name that is no repository, and one outside the connection's allowlist. The
+/// list is read as the connector tools read it. An entry that is a project's id counts
+/// only when the instance says that `repo` is that project.
+async fn validate_repo(
+    connection: &WorkerConnection,
+    repo: &str,
+    policy: orbit_security::OutboundPolicy,
+) -> anyhow::Result<()> {
+    use crate::gitlab;
+    let on_gitlab = connection.connector.slug == "gitlab";
     if !valid_repository_name(&connection.connector.slug, repo) {
-        if connection.connector.slug == "gitlab" {
+        if on_gitlab {
             anyhow::bail!("repository must be a project path such as group/project");
         }
         anyhow::bail!("repository must be owner/repo");
     }
-    if let Some(allowed) = connection
-        .connection
-        .config
-        .get("allowedRepositories")
-        .or_else(|| connection.connection.config.get("allowedProjects"))
-        .and_then(Value::as_array)
-    {
-        if !allowed.is_empty()
-            && !allowed
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|value| value.eq_ignore_ascii_case(repo))
-        {
-            anyhow::bail!("repository {repo} is not in the connection's allowedRepositories");
+    let config = &connection.connection.config;
+    let set = |key: &&str| {
+        config
+            .get(*key)
+            .and_then(Value::as_array)
+            .is_some_and(|list| !list.is_empty())
+    };
+    let Some(key) = ["allowedRepositories", "allowedProjects"]
+        .into_iter()
+        .find(set)
+    else {
+        return Ok(());
+    };
+    let allowed = gitlab::path_list(config, key);
+    if allowed.contains(&gitlab::normalize_path(repo)) {
+        return Ok(());
+    }
+    if on_gitlab && gitlab::holds_an_id(&allowed) {
+        let http = orbit_security::GuardedHttp::new(Duration::from_secs(30), policy);
+        let token = connection
+            .credential
+            .as_ref()
+            .map(|secret| secret.value.clone());
+        let host = gitlab::GitLabClientConfig::from_connection(config, token);
+        let (id, path) = gitlab::resolve_project(&http, &host, repo)
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "repository {repo} could not be checked against the connection's {key}: {error}"
+                )
+            })?;
+        if path.eq_ignore_ascii_case(repo) && allowed.contains(&id.to_string()) {
+            return Ok(());
         }
     }
-    Ok(())
+    anyhow::bail!("repository {repo} is not in the connection's {key}")
 }
 
 /// A workspace may use a different connector for each repository. Keep only
@@ -794,7 +822,9 @@ pub async fn checkout(
     .map(Some)
 }
 
-/// Check out the repository list from the execution payload sequentially.
+/// Check out the repository list from the execution payload sequentially. Each note is
+/// sent on `notes` as soon as its repository is there: the control plane ends a run that
+/// says nothing for as long as a few large clones take together.
 ///
 /// A single repository preserves the current root layout for compatibility; multiple
 /// repositories are cloned into their declared workspace subdirectories.
@@ -804,8 +834,9 @@ pub async fn checkout_workspace(
     default_connection_id: Option<uuid::Uuid>,
     input: &Value,
     workspace: &Path,
+    notes: &tokio::sync::mpsc::UnboundedSender<CheckoutNote>,
     cancel: &CancellationToken,
-) -> anyhow::Result<Vec<CheckoutNote>> {
+) -> anyhow::Result<()> {
     if cancel.is_cancelled() {
         return Err(GitAbort::Cancelled.into());
     }
@@ -821,9 +852,9 @@ pub async fn checkout_workspace(
         )
         .await?
         {
-            return Ok(vec![note]);
+            let _ = notes.send(note);
         }
-        return Ok(Vec::new());
+        return Ok(());
     }
 
     let single = specs.len() == 1;
@@ -831,7 +862,6 @@ pub async fn checkout_workspace(
         validate_repo_path(&spec.path)?;
     }
     ensure_separate_directories(&specs, single)?;
-    let mut notes = Vec::new();
     for spec in &specs {
         if cancel.is_cancelled() {
             return Err(GitAbort::Cancelled.into());
@@ -841,20 +871,19 @@ pub async fn checkout_workspace(
             .connection_id
             .or(default_connection_id)
             .ok_or_else(|| anyhow::anyhow!("repository '{}' has no connection", spec.repository))?;
-        notes.push(
-            checkout_repository(
-                client,
-                execution_id,
-                connection_id,
-                &spec.repository,
-                spec.branch.as_deref(),
-                &target,
-                cancel,
-            )
-            .await?,
-        );
+        let note = checkout_repository(
+            client,
+            execution_id,
+            connection_id,
+            &spec.repository,
+            spec.branch.as_deref(),
+            &target,
+            cancel,
+        )
+        .await?;
+        let _ = notes.send(note);
     }
-    Ok(notes)
+    Ok(())
 }
 
 async fn checkout_repository(
@@ -879,7 +908,8 @@ async fn checkout_repository(
         anyhow::bail!("repo.checkout requires git in the worker image");
     }
     let connection = client.connection(execution_id, connection_id).await?;
-    validate_repo(&connection, repo)?;
+    let policy = orbit_security::OutboundPolicy::from_env();
+    validate_repo(&connection, repo, policy.clone()).await?;
     let token = connection
         .credential
         .as_ref()
@@ -895,12 +925,7 @@ async fn checkout_repository(
     if let Some(branch) = branch.filter(|branch| !branch.is_empty()) {
         command.args(["--branch", branch]);
     }
-    let url = repository_url(
-        &connection,
-        repo,
-        &orbit_security::OutboundPolicy::from_env(),
-    )
-    .await?;
+    let url = repository_url(&connection, repo, &policy).await?;
     command.arg(&url).arg(".");
     if let Some(token) = &token {
         command.env("ORBIT_GIT_TOKEN", token);
@@ -1020,7 +1045,8 @@ pub async fn push(
         .map(str::to_string)
         .or_else(|| repo_name(&connection, input))
         .ok_or_else(|| anyhow::anyhow!("no repository is configured for this workspace"))?;
-    validate_repo(&connection, &repo)?;
+    let policy = orbit_security::OutboundPolicy::from_env();
+    validate_repo(&connection, &repo, policy.clone()).await?;
     let source = if let Some((reviewed, config)) = approved {
         use orbit_contracts::proposal::Proposal;
         let proposal = reviewed.git();
@@ -1065,12 +1091,7 @@ pub async fn push(
         .map(|secret| secret.value.clone())
         .ok_or_else(|| anyhow::anyhow!("connection has no token"))?;
     ensure_safe_repo_config(workspace, cancel).await?;
-    let url = repository_url(
-        &connection,
-        &repo,
-        &orbit_security::OutboundPolicy::from_env(),
-    )
-    .await?;
+    let url = repository_url(&connection, &repo, &policy).await?;
     let askpass = write_askpass()?;
     let repository = push_repository(workspace, cancel).await?;
     let mut command = push_command(repository.path(), &url, branch, &source);
@@ -2120,6 +2141,7 @@ mod tests {
                 Some(connection_id),
                 &input,
                 workspace.path(),
+                &tokio::sync::mpsc::unbounded_channel().0,
                 &CancellationToken::new(),
             )
             .await;
@@ -2133,6 +2155,131 @@ mod tests {
             assert!(seen.lock().unwrap().is_empty(), "{repositories}: git ran");
         }
         assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
+    }
+
+    /// The note of a repository is sent when that repository is there, not after the
+    /// last one: here the second clone fails, and the first is already reported.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_checkout_is_reported_before_the_next_one_starts() {
+        let (host, seen) = recording_git_host().await;
+        let (client, connection_id) = fake_connection_api(&host).await;
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join("app/.git")).unwrap();
+        let input = serde_json::json!({ "payload": { "repositories": [
+            {"repository": "acme/app"}, {"repository": "acme/allowed"},
+        ]}});
+        let (notes, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        checkout_workspace(
+            &client,
+            uuid::Uuid::now_v7(),
+            Some(connection_id),
+            &input,
+            workspace.path(),
+            &notes,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            !seen.lock().unwrap().is_empty(),
+            "the second clone was tried"
+        );
+        assert_eq!(
+            sent.try_recv().unwrap().message,
+            "repository acme/app already checked out"
+        );
+        assert!(sent.try_recv().is_err());
+    }
+
+    /// Checkout and push read the allowlist as the connector tools do.
+    #[tokio::test]
+    async fn the_allowlist_is_read_as_the_connector_tools_read_it() {
+        let check = |slug: &'static str, config: Value, repo: &'static str| async move {
+            let policy = orbit_security::OutboundPolicy::new(true, "127.0.0.1");
+            validate_repo(&test_connection(slug, config), repo, policy)
+                .await
+                .map_err(|error| error.to_string())
+        };
+        for (slug, config, ok) in [
+            ("github", serde_json::json!({}), true),
+            (
+                "github",
+                serde_json::json!({"allowedRepositories": [" /Group/App/ "]}),
+                true,
+            ),
+            (
+                "github",
+                serde_json::json!({"allowedRepositories": ["group/other"]}),
+                false,
+            ),
+            (
+                "gitlab",
+                serde_json::json!({"allowedProjects": ["/Group/App/"]}),
+                true,
+            ),
+            // An empty first list does not hide the second one.
+            (
+                "gitlab",
+                serde_json::json!({"allowedRepositories": [], "allowedProjects": ["group/other"]}),
+                false,
+            ),
+            // A list without one readable name still allows nothing.
+            (
+                "gitlab",
+                serde_json::json!({"allowedProjects": [""]}),
+                false,
+            ),
+            // GitHub has no ids: this is a name that does not match.
+            (
+                "github",
+                serde_json::json!({"allowedRepositories": ["42"]}),
+                false,
+            ),
+        ] {
+            let result = check(slug, config.clone(), "group/app").await;
+            assert_eq!(result.is_ok(), ok, "{slug} {config}: {result:?}");
+            if let Err(error) = result {
+                let key = match slug {
+                    "gitlab" => "allowedProjects",
+                    _ => "allowedRepositories",
+                };
+                assert!(error.contains(key), "{error}");
+            }
+        }
+
+        // An id in the list is this project only when the instance says so.
+        let app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            match uri.path() {
+                "/api/v4/projects/group%2Fapp" => Ok(axum::Json(
+                    serde_json::json!({"id": 42, "path_with_namespace": "Group/App"}),
+                )),
+                // An old path that now leads to the project.
+                "/api/v4/projects/group%2Fold" => Ok(axum::Json(
+                    serde_json::json!({"id": 42, "path_with_namespace": "group/app"}),
+                )),
+                _ => Err(axum::http::StatusCode::NOT_FOUND),
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api/v4", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for (id, repo, ok) in [
+            ("42", "group/app", true),
+            ("43", "group/app", false),
+            ("42", "group/old", false),
+            ("42", "group/unknown", false),
+        ] {
+            let config = serde_json::json!({"baseUrl": base, "allowedProjects": [id]});
+            let mut connection = test_connection("gitlab", config);
+            connection.credential = Some(
+                serde_json::from_value(serde_json::json!({"secretRef": "r", "value": "t"}))
+                    .unwrap(),
+            );
+            let policy = orbit_security::OutboundPolicy::new(true, "127.0.0.1");
+            let result = validate_repo(&connection, repo, policy).await;
+            assert_eq!(result.is_ok(), ok, "{id} {repo}: {result:?}");
+        }
     }
 
     #[cfg(unix)]

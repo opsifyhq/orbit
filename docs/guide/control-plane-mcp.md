@@ -37,11 +37,16 @@ ORBIT, as they do for any other run.
 
 ## Create a token
 
-Create an API token for the person or service the client acts as, with only the scopes
-the mode needs. **API only:** the **New token** dialog under **Your account → API tokens**
-asks for a name and nothing else, and a token made there can do whatever your role can do.
-To limit the scopes, create the token through the API, signed in as that person. Creating
-a token needs `settings:write`, and a token cannot get a scope its owner does not hold:
+The client acts as the person who created its token. Creating a token needs
+`settings:write`: among the built-in roles only an Owner has it, and nobody can create a
+token for somebody else. For a client that should not act as an Owner, give a separate
+account a [custom role](rbac.md#custom-roles-enterprise) with `settings:write` and the
+scopes below (custom roles need a license), and create the token signed in as that account.
+Without custom roles, an Owner's token with limited scopes is the only way.
+
+**API only:** limit the scopes. The **New token** dialog under **Your account → API tokens**
+asks only for a name, and its token can do whatever your role can do. A token cannot get a
+scope its owner does not hold:
 
 ```bash
 curl -X POST "https://orbit.example.com/api/v1/api-tokens" \
@@ -213,5 +218,4 @@ subscriptions.
 ## Not included
 
 Creating or changing resources, deciding approvals, reruns and the team queue are
-deliberately absent. A2A is a separate interface
-([#424](https://github.com/opsifyhq/orbit/issues/424)).
+deliberately absent. [A2A](a2a.md) is a separate interface.

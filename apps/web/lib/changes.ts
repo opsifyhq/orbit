@@ -4,6 +4,9 @@
  */
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
+import type { components } from "@orbit/api-client";
+
+import type { AgentDefinitionBody } from "./agent-body";
 import { api } from "./api";
 import { ApiError } from "./http";
 import { unwrap } from "./queries";
@@ -144,38 +147,27 @@ export async function restoreVersion(
   }
 }
 
-export interface ProposalInput {
-  reason?: string;
-  baseVersion: number;
-  restoreFrom?: number;
-}
-
 export async function proposeAgentChange(
   agentId: string,
-  input: ProposalInput & { definition?: unknown },
+  input: Omit<components["schemas"]["ProposeAgentChangeRequest"], "definition"> & { definition?: AgentDefinitionBody },
 ): Promise<ChangeProposal> {
   return unwrap(
     await api.POST("/api/v1/agents/{agent_id}/proposals", {
       params: { path: { agent_id: agentId } },
-      body: input as never,
+      // The schema has the definition as an object without fields.
+      body: { ...input, definition: input.definition as never },
     }),
   );
 }
 
 export async function proposeSkillChange(
   skillId: string,
-  input: ProposalInput & {
-    name?: string;
-    description?: string;
-    content?: string;
-    files?: unknown;
-    requiredTools?: string[];
-  },
+  input: components["schemas"]["ProposeSkillChangeRequest"],
 ): Promise<ChangeProposal> {
   return unwrap(
     await api.POST("/api/v1/skills/{skill_id}/proposals", {
       params: { path: { skill_id: skillId } },
-      body: input as never,
+      body: input,
     }),
   );
 }

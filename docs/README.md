@@ -21,7 +21,7 @@ Read these in order:
 
 1. **[How ORBIT fits together](guide/README.md)**: what ORBIT does, and a list of every
    guide page.
-2. **[Concepts](guide/concepts.md)**: agent, model, worker, connection, permission level
+2. **[Concepts](guide/concepts.md)**: agent, model, worker, connection, autonomy level
    and approval in one diagram, and how one run flows through them.
 3. **[Words ORBIT uses](guide/glossary.md)**: one word per thing.
 4. **[Run ORBIT locally](development/local.md)**: a working installation with one
@@ -30,6 +30,9 @@ Read these in order:
    simulated worker.
 6. **[From the demo to a real run](guide/first-real-run.md)**: add a model and a worker
    for a real harness.
+
+[What works and what was tested](guide/what-works.md) lists what you can use today and what
+is still open.
 
 ## Use ORBIT
 
@@ -43,8 +46,8 @@ The sections follow what you want to do, not the app's sidebar.
 
 A few screens are not one page each: **Review → Changes** is covered by
 [versions and change review](guide/change-review.md), **Worker variables** by
-[workers and worker setups](guide/worker-profiles.md#worker-variables), and tool policies
-have no screen of their own (manage them through the API or an import).
+[workers and worker setups](guide/worker-profiles.md#worker-variables), and
+**Settings → General → Tool policies** by [tool policies](guide/tool-policies.md).
 
 ## Administer ORBIT
 
@@ -58,9 +61,15 @@ have no screen of their own (manage them through the API or an import).
 - **[Deployment](development/deployment.md)**: Docker Compose and Kubernetes (Helm).
 - **[Kubernetes launcher](development/kubernetes-launcher.md)**: how ORBIT starts workers
   in a cluster.
+- **[Backup and upgrade](development/backup-and-upgrade.md)**: what to keep safe, and the
+  order of an upgrade and a restore.
+- **[Disconnected Kubernetes](development/disconnected-kubernetes.md)**: what an
+  installation without internet access depends on.
 - **[Installing a license](development/licensing.md)**: offline license install.
 - **[Metrics](development/observability.md)**: what ORBIT reports to Prometheus.
 - **[Security](security/threat-analysis.md)**: threat model and the [access matrix](security/idor-matrix.md).
+- **[Rules for roles and tokens](development/rbac.md)**: what ORBIT checks when roles,
+  people and API tokens change.
 
 ## For contributors
 

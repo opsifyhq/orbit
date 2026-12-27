@@ -1,46 +1,20 @@
 "use client";
 
-import { request } from "./http.ts";
+import type { components } from "@orbit/api-client";
+
+import { request, requestAll } from "./http.ts";
 import { outputAgentIds } from "./output-meta.ts";
 
 export type OutputKind = "slack" | "mattermost" | "webhook" | "telegram" | "s3" | "smtp";
 
-export interface OutputView {
-  id: string;
-  name: string;
+/** The schema has `kind` as text and `config` as unknown JSON; the forms need them narrower. */
+export type OutputView = Omit<components["schemas"]["OutputView"], "kind" | "config"> & {
   kind: OutputKind;
-  agentId?: string | null;
-  agentIds?: string[];
-  teamId?: string | null;
-  events: string[];
-  template?: string | null;
-  enabled: boolean;
-  /** True when a webhook URL or Telegram bot token is stored; the value is never returned. */
-  hasWebhook: boolean;
-  chatId?: string | null;
-  messageThreadId?: string | null;
   config?: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-  /** The newest delivery, without run details (list responses only). */
-  lastDelivery?: OutputDelivery | null;
-}
+};
 
 /** One delivery of an output. Run fields are null when the caller may not see the run. */
-export interface OutputDelivery {
-  id: string;
-  status: "pending" | "sending" | "succeeded" | "failed" | "dead" | "skipped" | (string & {});
-  attempts: number;
-  responseStatus?: number | null;
-  error?: string | null;
-  nextAttemptAt?: string | null;
-  executionId?: string | null;
-  teamRunId?: string | null;
-  task?: string | null;
-  agentName?: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
+export type OutputDelivery = components["schemas"]["OutputDeliveryView"];
 
 export interface OutputInput {
   name: string;
@@ -67,7 +41,7 @@ export interface OutputInput {
 }
 
 export function listOutputs(): Promise<OutputView[]> {
-  return request<{ items: OutputView[] }>("/api/v1/outputs?limit=500").then((page) => page.items);
+  return requestAll<OutputView>("/api/v1/outputs");
 }
 
 export function listOutputDeliveries(id: string, limit = 25): Promise<OutputDelivery[]> {
@@ -110,7 +84,10 @@ export function createOutput(body: OutputInput): Promise<OutputView> {
 }
 
 /** Changes what `body` names; the API keeps everything that is left out. */
-export function updateOutput(id: string, body: Partial<OutputInput>): Promise<OutputView> {
+export function updateOutput(
+  id: string,
+  body: Partial<OutputInput> & { expectedUpdatedAt?: string },
+): Promise<OutputView> {
   return request<OutputView>(`/api/v1/outputs/${id}`, {
     method: "PATCH",
     body: JSON.stringify(body),

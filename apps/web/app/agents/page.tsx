@@ -1,7 +1,6 @@
 "use client";
 
 import { Suspense, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -29,9 +28,9 @@ import { Select } from "@/components/ui/select";
 import { ListCard, ListCount, ListSkeleton, SearchField, toggleId } from "@/components/ui/resource-list";
 import { AgentRow } from "@/components/agents/agent-row";
 import { useConfirmAgentDelete } from "@/components/agents/use-confirm-agent-delete";
+import { VISIBILITY_LABELS } from "@/lib/access";
 import { api } from "@/lib/api";
 import {
-  ACCESS_LABEL,
   DEFAULT_PARAMS,
   countQuery,
   describeFilters,
@@ -48,9 +47,8 @@ import {
   type AgentStatusFilter,
 } from "@/lib/agent-list";
 import { docRoute } from "@/lib/docs";
-import { queryKeys, unwrap, useAgentCounts, useAgentList } from "@/lib/queries";
+import { queryKeys, unwrap, useAccessTeams, useAgentCounts, useAgentList } from "@/lib/queries";
 import { useUrlText } from "@/lib/use-url-text";
-import { listAccessTeams } from "@/lib/access-teams";
 import { errorMessage } from "@orbit/api-client";
 import { deleteFailureMessage } from "@/lib/delete-impact";
 
@@ -98,7 +96,7 @@ function Agents() {
 
   const agents = useAgentList(listQuery(params));
   const counts = useAgentCounts(countQuery(params));
-  const teams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
+  const teams = useAccessTeams();
 
   const invalidateAgents = () => queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
 
@@ -280,7 +278,7 @@ function Agents() {
               className="sm:w-auto sm:min-w-44"
             >
               <option value="all">All teams</option>
-              <option value="none">No team</option>
+              <option value="none">No access team</option>
               {(teams.data ?? []).map((team) => (
                 <option key={team.id} value={team.id}>
                   {team.name}
@@ -294,7 +292,7 @@ function Agents() {
               className="sm:w-auto sm:min-w-44"
             >
               <option value="all">All access</option>
-              {Object.entries(ACCESS_LABEL).map(([value, label]) => (
+              {Object.entries(VISIBILITY_LABELS).map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
                 </option>

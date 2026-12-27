@@ -14,8 +14,9 @@ use crate::{EventBus, EventBusError, EventStream};
 /// [`DEFAULT_PUBLISH_ACK_TIMEOUT`]; the server acknowledgement is then confirmed in the
 /// background (same timeout) and a missing ack or error is logged, so a slow JetStream
 /// never adds latency to request paths.
-/// Live consumers use a plain core NATS subscription for low latency. There are currently
-/// **no durable pull consumers and no replay**: the stream is a retained log only.
+/// `subscribe` is a plain core NATS subscription; nothing in ORBIT reads the bus yet, so
+/// it serves outside consumers and the tests. There are **no durable pull consumers and no
+/// replay**: the stream is a retained log only.
 /// Execution work never depends on the bus: the worker polls the durable PostgreSQL queue
 /// as the source of truth, and callers treat publish failures as non-fatal.
 pub struct NatsEventBus {

@@ -1,4 +1,4 @@
-# Fixed worker sizing overlays for 0.42.0
+# Fixed worker sizing overlays
 
 Apply the matching file after your service and authentication values and before
 values-namespace.yaml. Issue a scoped worker token separately. These overlays

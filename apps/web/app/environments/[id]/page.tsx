@@ -39,9 +39,9 @@ export default function EnvironmentPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
-  // Editing, duplicating and deleting worker variables need a role that can change settings.
-  const canManage = useCan("settings:write");
   const mapping = useEnvMapping(id);
+  // Editing, duplicating and deleting worker variables need a role that can change settings.
+  const canManage = useCan("settings:write", mapping.data?.canManage);
   useResourceTitle(mapping.data?.name, "Worker variables");
   const connections = useConnections();
   const usage = useEnvMappingUsage();

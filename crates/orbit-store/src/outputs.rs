@@ -131,24 +131,6 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("output".into()))
     }
 
-    /// Replace the non-secret S3/configuration object for an output.
-    pub async fn set_output_config(
-        &self,
-        org_id: Uuid,
-        id: Uuid,
-        config: &serde_json::Value,
-    ) -> StoreResult<Output> {
-        sqlx::query_as::<_, Output>(
-            "UPDATE outputs SET config = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
-        )
-        .bind(org_id)
-        .bind(id)
-        .bind(config)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| StoreError::NotFound("output".into()))
-    }
-
     pub async fn delete_output(&self, org_id: Uuid, id: Uuid) -> StoreResult<()> {
         let result = sqlx::query("DELETE FROM outputs WHERE org_id = $1 AND id = $2")
             .bind(org_id)
@@ -188,7 +170,9 @@ impl Store {
             JOIN executions e
               ON e.org_id = o.org_id
              AND (cardinality(o.agent_ids) = 0 OR e.agent_id = ANY(o.agent_ids))
-             AND e.status = ANY(o.events)
+             -- A run that ran out of time or was refused has failed as well.
+             AND CASE WHEN e.status IN ('timed_out', 'rejected') THEN 'failed'
+                      ELSE e.status END = ANY(o.events)
              AND e.updated_at >= GREATEST(o.enqueue_from, o.enqueue_cursor - interval '5 minutes')
              AND COALESCE(e.finished_at, e.updated_at) >= o.enqueue_from
              -- Archiving touches `updated_at`; an archived run was delivered before.
@@ -289,7 +273,13 @@ impl Store {
         .bind(MAX_DELIVERY_ATTEMPTS)
         .execute(&self.pool)
         .await?;
-        Ok(sqlx::query_as::<_, OutputDeliveryJob>(
+        // Claims take turns, on every replica: two at once would not see that the other took
+        // the same output.
+        let mut tx = self.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('output-claim', 0))")
+            .execute(&mut *tx)
+            .await?;
+        let jobs = sqlx::query_as::<_, OutputDeliveryJob>(
             r#"
             UPDATE output_deliveries
             SET status = 'sending', attempts = attempts + 1,
@@ -313,8 +303,10 @@ impl Store {
         )
         .bind(limit)
         .bind(lease.num_milliseconds() as f64 / 1000.0)
-        .fetch_all(&self.pool)
-        .await?)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(jobs)
     }
 
     /// Record one accepted message part of a multi-part delivery. Conditional on the caller
@@ -374,8 +366,8 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<OutputDelivery>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        let agent_ok = crate::dashboard::visible("a");
-        let team_ok = crate::dashboard::visible("tm");
+        let agent_ok = crate::access::visible("a", 2);
+        let team_ok = crate::access::visible("tm", 2);
         Ok(
             sqlx::query_as::<_, OutputDelivery>(sqlx::AssertSqlSafe(format!(
                 r#"
@@ -449,11 +441,10 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<Uuid>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_scalar(
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT o.id
             FROM outputs o
-            LEFT JOIN agents a ON a.id = o.agent_id AND a.org_id = o.org_id
             LEFT JOIN agent_teams tm ON tm.id = o.team_id AND tm.org_id = o.org_id
             WHERE o.org_id = $1
               AND (
@@ -461,23 +452,17 @@ impl Store {
                   OR EXISTS (
                       SELECT 1 FROM unnest(o.agent_ids) AS target(agent_id)
                       JOIN agents a ON a.id = target.agent_id AND a.org_id = o.org_id
-                      WHERE $2::bool OR a.owner_user_id = $3
-                         OR CASE WHEN $5::bool AND a.owner_team_id IS NOT NULL
-                              THEN a.owner_team_id = ANY($4)
-                              ELSE a.visibility = 'org'
-                                   OR (a.visibility = 'team' AND a.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END
+                      WHERE {agent_visible}
                   )
                   OR (
                       o.team_id IS NOT NULL
-                      AND ($2::bool OR tm.owner_user_id = $3
-                           OR CASE WHEN $5::bool AND tm.owner_team_id IS NOT NULL
-                                THEN tm.owner_team_id = ANY($4)
-                                ELSE tm.visibility = 'org'
-                                     OR (tm.visibility = 'team' AND tm.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = tm.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+                      AND {team_visible}
                   )
               )
             "#,
-        )
+            agent_visible = crate::access::visible("a", 2),
+            team_visible = crate::access::visible("tm", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)

@@ -50,12 +50,6 @@ pub struct SendError {
     pub retryable: bool,
 }
 
-/// HTTP statuses worth retrying: server errors, timeouts and rate limits. Other 4xx
-/// (bad URL, revoked webhook, rejected payload) will not succeed on retry.
-fn status_is_retryable(status: u16) -> bool {
-    status >= 500 || status == 408 || status == 429
-}
-
 /// Delivery used by the test endpoint.
 pub async fn deliver(
     state: &AppState,
@@ -254,7 +248,7 @@ pub async fn send(
         return Err(SendError {
             status: Some(status.as_u16()),
             message: format!("webhook returned HTTP {status}"),
-            retryable: status_is_retryable(status.as_u16()),
+            retryable: orbit_contracts::output::output_status_is_retryable(status.as_u16()),
         });
     }
     Ok(())
@@ -415,7 +409,7 @@ const DELIVERY_LEASE: chrono::Duration = chrono::Duration::seconds(120);
 const MAX_DELIVERIES_PER_TICK: usize = 25;
 
 /// How many are sent at once. An output has one of these at a time, so a receiver that
-/// does not answer holds up its own notifications only.
+/// does not answer holds up its own notifications, and the next tick until it times out.
 const CONCURRENT_DELIVERIES: usize = 8;
 
 /// After this a tick starts no more sends: the next one also sees what ended meanwhile.
@@ -426,18 +420,25 @@ const TICK_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 /// Safe to run on every replica and concurrently: rows are claimed one at a time with a
 /// lease (`FOR UPDATE SKIP LOCKED`), so each delivery is sent by one worker at a time and a
 /// crashed sender's rows are reclaimed after the lease expires (at-least-once).
-pub async fn deliver_pending(state: &AppState) {
+///
+/// Returns whether the outbox itself worked. A send that a receiver refused does not
+/// count: it is the state of that delivery.
+pub async fn deliver_pending(state: &AppState) -> bool {
+    let ok = std::sync::atomic::AtomicBool::new(true);
+    let failed = || ok.store(false, std::sync::atomic::Ordering::Relaxed);
     if let Err(error) = state.store.enqueue_output_deliveries().await {
+        failed();
         tracing::error!(%error, "output delivery enqueue failed");
     }
     if let Err(error) = state.store.enqueue_team_output_deliveries().await {
+        failed();
         tracing::error!(%error, "team output delivery enqueue failed");
     }
     if let Err(error) = state.store.enqueue_approval_deliveries().await {
+        failed();
         tracing::error!(%error, "approval notification enqueue failed");
     }
     let started = std::time::Instant::now();
-    // Claims take turns: two at once would not see that the other took the same output.
     let left = tokio::sync::Mutex::new(MAX_DELIVERIES_PER_TICK);
     let next = || async {
         let mut left = left.lock().await;
@@ -448,6 +449,7 @@ pub async fn deliver_pending(state: &AppState) {
         match state.store.claim_output_deliveries(1, DELIVERY_LEASE).await {
             Ok(mut jobs) => jobs.pop(),
             Err(error) => {
+                failed();
                 tracing::error!(%error, "output delivery claim failed");
                 None
             }
@@ -459,6 +461,7 @@ pub async fn deliver_pending(state: &AppState) {
         }
     }))
     .await;
+    ok.into_inner()
 }
 
 async fn process_delivery(state: &AppState, job: OutputDeliveryJob) {
@@ -541,6 +544,13 @@ async fn attempt_delivery(state: &AppState, job: &OutputDeliveryJob) -> AttemptR
         })
         .or_else(|| team_run.as_ref().map(team_summary))
         .unwrap_or_else(|| "ORBIT run finished".into());
+    // Slack reads `<...>` as its own markup: a mention, or lost text. The person's own
+    // note may use that; what a run wrote may not.
+    let text = if output.kind == "slack" {
+        slack_escaped(&text)
+    } else {
+        text
+    };
     let text = with_note(text, output.template.as_deref());
     let progress = TelegramProgress {
         store: Some(&state.store),
@@ -593,14 +603,7 @@ fn approval_action(approval: &Approval) -> &str {
 /// Says that a run waits. The arguments are left out: a chat channel is not the place to
 /// judge them, and the decision is made in ORBIT.
 fn approval_summary(execution: &ExecutionRecord, approval: &Approval) -> String {
-    let task: String = execution
-        .input
-        .get("task")
-        .and_then(|v| v.as_str())
-        .unwrap_or("task")
-        .chars()
-        .take(500)
-        .collect();
+    let task = task_text(&execution.input);
     let until = approval.expires_at.map_or_else(String::new, |at| {
         format!("\nIt waits until {}.", at.format("%Y-%m-%d %H:%M UTC"))
     });
@@ -612,57 +615,52 @@ fn approval_summary(execution: &ExecutionRecord, approval: &Approval) -> String 
     )
 }
 
+/// The three characters Slack asks to escape in text.
+fn slack_escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The start of a run's task, enough to know the run by.
+fn task_text(input: &serde_json::Value) -> String {
+    let task = input.get("task").and_then(|v| v.as_str());
+    task.unwrap_or("task").chars().take(500).collect()
+}
+
+/// The start of what a run returned, or of its error.
+fn result_text(output: Option<&serde_json::Value>, error: Option<String>) -> String {
+    let text = output.map(|value| {
+        value
+            .get("text")
+            .or_else(|| value.get("summary"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| value.to_string())
+    });
+    let text = text.or(error).unwrap_or_else(|| "completed".into());
+    text.chars().take(3000).collect()
+}
+
 fn team_summary(run: &TeamRun) -> String {
-    let output = run
-        .output
-        .as_ref()
-        .map(|value| {
-            value
-                .get("text")
-                .or_else(|| value.get("summary"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| value.to_string())
-        })
-        .or_else(|| run.error.clone())
-        .unwrap_or_else(|| "completed".into());
-    let output: String = output.chars().take(3000).collect();
     format!(
         "Agent team run {} — {}\n{}",
         run.status,
-        run.input
-            .get("task")
-            .and_then(|v| v.as_str())
-            .unwrap_or("task"),
-        output
+        task_text(&run.input),
+        result_text(run.output.as_ref(), run.error.clone())
     )
 }
 
 fn summary(execution: &ExecutionRecord) -> String {
-    let output = execution
-        .output
-        .as_ref()
-        .map(|value| {
-            value
-                .get("text")
-                .or_else(|| value.get("summary"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| value.to_string())
-        })
-        .or_else(|| execution.error.as_ref().map(|error| error.to_string()))
-        .unwrap_or_else(|| "completed".into());
-    let output: String = output.chars().take(3000).collect();
     format!(
         "{} {} — {}\n{}",
         execution.agent_name,
         execution.status,
-        execution
-            .input
-            .get("task")
-            .and_then(|v| v.as_str())
-            .unwrap_or("task"),
-        output
+        task_text(&execution.input),
+        result_text(
+            execution.output.as_ref(),
+            execution.error.as_ref().map(|error| error.to_string())
+        )
     )
 }
 
@@ -719,6 +717,15 @@ pub(crate) async fn guard_credential(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A task cannot mention a channel or hide a link behind other words.
+    #[test]
+    fn slack_control_characters_are_escaped() {
+        assert_eq!(
+            slack_escaped("<!channel> a & b <https://x.test|here>"),
+            "&lt;!channel&gt; a &amp; b &lt;https://x.test|here&gt;"
+        );
+    }
 
     #[test]
     fn note_is_appended_after_the_summary() {

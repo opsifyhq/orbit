@@ -109,6 +109,7 @@ async fn env() -> Option<Env> {
             token: None,
             file: None,
         }),
+        access_recheck: std::time::Duration::from_secs(1),
         shutdown: tokio_util::sync::CancellationToken::new(),
         outbound: orbit_security::OutboundPolicy::default(),
     };

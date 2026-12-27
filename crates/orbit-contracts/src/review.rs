@@ -145,7 +145,7 @@ pub struct ReviewEvidence {
     /// The reviewed object: the staged tree of a commit, else the head commit.
     pub target: String,
     pub files: Vec<ReviewFile>,
-    /// Changed files beyond [`MAX_FILES`], not listed.
+    /// Changed files beyond the first 300, not listed.
     #[serde(default)]
     pub files_omitted: u32,
 }

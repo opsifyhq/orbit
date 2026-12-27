@@ -71,6 +71,8 @@ export function WorkersView() {
   useEffect(() => {
     if (searchParams.get("create") !== "1" || prefilled.current) return;
     prefilled.current = true;
+    // Consume the link so a reload or Back does not reopen the editor.
+    window.history.replaceState(null, "", window.location.pathname);
     const harnessParam = searchParams.get("harness");
     const placementParam = searchParams.get("placement");
     openEditor({

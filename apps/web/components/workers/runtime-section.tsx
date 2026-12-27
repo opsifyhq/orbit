@@ -10,6 +10,7 @@ import { Select } from "@/components/ui/select";
 import { FALLBACK_HARNESSES, workerSetupName } from "@/lib/add-worker";
 import { brandName } from "@/lib/presentation";
 import type { HarnessView } from "@/lib/types";
+import { targetChange } from "@/lib/worker-form";
 
 import type { WorkerFormApi } from "./worker-form";
 
@@ -108,11 +109,7 @@ export function BasicsFields({
           <Select
             id="wp-target"
             value={values.target}
-            onChange={(event) => {
-              const target = event.target.value;
-              // Worker pods have no Docker socket, so Kubernetes always runs the process driver.
-              set(target === "kubernetes" ? { target, driver: "process" } : { target });
-            }}
+            onChange={(event) => set(targetChange(event.target.value))}
           >
             <option value="docker">Docker</option>
             <option value="kubernetes">Kubernetes</option>

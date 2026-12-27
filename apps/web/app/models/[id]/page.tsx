@@ -63,10 +63,10 @@ export default function ProviderPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  const provider = useProvider(providerId);
   // Test, edit, enable, disable, delete and importing the model list are for roles that
   // manage model providers. So is the list of what uses the provider.
-  const canWrite = useCan("providers:write");
-  const provider = useProvider(providerId);
+  const canWrite = useCan("providers:write", provider.data?.canManage);
   const usage = useProviderUsage(providerId, Boolean(provider.data) && canWrite.allowed);
   const runTest = useTestProvider();
   const [testing, setTesting] = useState(false);

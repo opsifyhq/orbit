@@ -7,8 +7,8 @@ use orbit_contracts::binding::{
 };
 use orbit_contracts::completion::GithubCompletionSnapshot;
 use orbit_contracts::work_contract::{
-    admit, Actor, ClusterResourceRef, Evaluator, EvidenceParty, GoalSpec, Refusal, SourceRef,
-    SubjectRef, Support, WorkContract, NOT_RUN, RUN_INPUT_KEY,
+    admit, Actor, ClusterResourceRef, Evaluator, GoalSpec, Refusal, SourceRef, SubjectRef, Support,
+    WorkContract, NOT_RUN, RUN_INPUT_KEY,
 };
 use orbit_domain::guarantees::{ContractVersion, EvidenceBasis};
 use orbit_domain::work::{IdentityStrength, Sameness, WorkItemRef};
@@ -196,10 +196,6 @@ fn evaluators_are_the_platforms_and_none_reads_the_agent() {
             serde_json::from_value::<Evaluator>(json!(evaluator.as_str())).unwrap(),
             evaluator
         );
-        assert!(matches!(
-            evaluator.produced_by(),
-            EvidenceParty::ControlPlane | EvidenceParty::Broker
-        ));
     }
     // Only a look at the outside system counts as reading back; the broker's own
     // record of a write does not.

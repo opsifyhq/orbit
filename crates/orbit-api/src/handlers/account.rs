@@ -117,7 +117,7 @@ pub async fn update_user_role(
 }
 
 /// Whether `auth` may give someone `role_name` (and, for an existing user, take away
-/// `current`): the role must exist (custom roles need the licence), only an Owner assigns or
+/// `current`): the role must exist (custom roles need the license), only an Owner assigns or
 /// changes the Owner role, and nobody hands out or removes a role with permissions they do
 /// not hold themselves.
 async fn check_role_grant(
@@ -134,7 +134,12 @@ async fn check_role_grant(
             .await?
             .is_some();
     if !builtin && !custom {
-        return Err(ApiError::bad_request("invalid role"));
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "role",
+                format!("role '{role_name}' does not exist"),
+            ),
+        ]));
     }
     if custom {
         state.require_feature(orbit_security::license::FEATURE_CUSTOM_ROLES)?;
@@ -145,16 +150,22 @@ async fn check_role_grant(
             "only an owner can assign or change the owner role",
         ));
     }
-    let held = auth.permissions();
     for name in std::iter::once(role_name).chain(current) {
-        let permissions = role_permission_set(state, auth.org_id, name).await?;
-        let beyond = orbit_security::ungranted_permissions(&held, &permissions);
-        if !beyond.is_empty() {
-            return Err(ApiError::forbidden(format!(
-                "role '{name}' includes permissions you do not hold: {}",
-                beyond.join(", ")
-            )));
-        }
+        check_role_held(state, auth, name).await?;
+    }
+    Ok(())
+}
+
+/// Refused when the role `name` has permissions `auth` does not hold. A role that no
+/// longer exists has none.
+async fn check_role_held(state: &AppState, auth: &AuthContext, name: &str) -> Result<(), ApiError> {
+    let permissions = role_permission_set(state, auth.org_id, name).await?;
+    let beyond = orbit_security::ungranted_permissions(&auth.permissions(), &permissions);
+    if !beyond.is_empty() {
+        return Err(ApiError::forbidden(format!(
+            "role '{name}' includes permissions you do not hold: {}",
+            beyond.join(", ")
+        )));
     }
     Ok(())
 }
@@ -285,7 +296,9 @@ pub async fn deactivate_user(
     if auth.role != UserRole::Owner && target.role == "owner" {
         return Err(ApiError::forbidden("only an owner can deactivate an owner"));
     }
-    check_role_grant(&state, &auth, &target.role, None).await?;
+    // Not `check_role_grant`: a role that is gone or no longer licensed must not keep
+    // anybody signed in.
+    check_role_held(&state, &auth, &target.role).await?;
     if target.status == "disabled" {
         return Ok(Json(target));
     }
@@ -306,7 +319,7 @@ pub async fn deactivate_user(
     Ok(Json(user))
 }
 
-/// Reactivate a deactivated person. They take a seat again, so the licence limit applies.
+/// Reactivate a deactivated person. They take a seat again, so the license limit applies.
 #[utoipa::path(post, path = "/api/v1/users/{user_id}/reactivate", tag = "account", responses((status = 200, body = User)))]
 pub async fn reactivate_user(
     State(state): State<AppState>,
@@ -503,7 +516,7 @@ pub async fn revoke_api_token(
     auth.require(Permission::SettingsWrite)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let only_user = (!access.is_privileged()).then_some(auth.user_id);
-    state
+    let token = state
         .store
         .revoke_api_token(auth.org_id, token_id, only_user)
         .await?;
@@ -513,7 +526,7 @@ pub async fn revoke_api_token(
         "api_token.revoked",
         Some("api_token"),
         Some(token_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": token.name, "userId": token.user_id, "email": token.user_email }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

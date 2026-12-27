@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { canStopTeamRun, launchEndActions } from "./run-controls.ts";
+import { canStopTeamRun, launchEndActions, resumableSession } from "./run-controls.ts";
 
 test("a team run can be stopped only while running and with executions:cancel", () => {
   assert.equal(canStopTeamRun("running", ["executions:cancel"]), true);
@@ -34,4 +34,11 @@ test("the `*` wildcard grants stop, archive and delete", () => {
   // A custom role or API token may hold `*`; `/me` then returns ["*"].
   assert.equal(canStopTeamRun("running", ["*"]), true);
   assert.deepEqual(launchEndActions({ status: "stopped" }, ["*"]), { archive: true, remove: true });
+});
+
+test("a follow-up goes on with a session only on the harness that made it", () => {
+  assert.equal(resumableSession("ses_1", "opencode", "opencode"), "ses_1");
+  assert.equal(resumableSession("ses_1", "opencode", "claude_code"), undefined);
+  assert.equal(resumableSession("ses_1", "opencode", null), undefined);
+  assert.equal(resumableSession(null, "opencode", "opencode"), undefined);
 });

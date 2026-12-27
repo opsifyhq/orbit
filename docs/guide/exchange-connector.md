@@ -21,7 +21,7 @@ target.
 2. Enter the EWS URL and mailbox address.
 3. Set `allowedFolders` (empty means `inbox` only) and optionally lower `maxResults` or
    `maxAttachmentBytes`. An entry is a well-known name (`inbox`, `sentitems`, `drafts`,
-   `deleteditems`, `archive`, `outbox`; any case) or an EWS folder id, which is
+   `deleteditems`, `outbox`; any case) or an EWS folder id (for the archive too), which is
    case-sensitive. Separate entries with commas.
 4. Enter the credential as write-only JSON:
 
@@ -37,8 +37,8 @@ target.
 uses `DOMAIN\user` for EWS Basic auth.
 
 Set `config.authMode` to `"ntlm"` when the server rejects Basic auth. NTLM uses the same
-domain/username/password credential, HTTP/1.1 and curl inside the API/worker image; it is
-tested against the customer's Exchange environment before relying on it. curl reads no
+domain/username/password credential, HTTP/1.1 and curl inside the API/worker image. Test
+it against your own Exchange server before you rely on it. curl reads no
 `~/.curlrc`, uses no proxy and connects only to the addresses the outbound policy checked. The target
 mailbox is sent as `X-AnchorMailbox`, which Exchange uses for delegate-access routing.
 
@@ -71,7 +71,7 @@ Use **Test connection** to verify DNS/TLS, authentication and EWS access.
 - `mail.search` searches by subject substring in an allowed folder and returns message ids,
   subjects, senders, received times and previews.
 - `mail.get` returns the text body, the To and Cc recipients (`to`, `cc`) and attachment
-  metadata.
+  metadata. An attachment has the `kind` `file` or `item`; an `item` is an attached message.
 - `mail.attachments.get` returns the attachment as base64, capped by
   `maxAttachmentBytes`; a larger attachment is refused before it is downloaded where EWS
   reports its size.
@@ -86,7 +86,8 @@ own send connection/binding with a recipient allowlist; a read-only binding cann
 `mail.reply` reuses the original sender and subject; with `replyAll` it also sends to the
 original To recipients and copies its Cc recipients, but leaves out the connection's own
 mailbox. `mail.forward` carries the original
-attachments and is refused when one is larger than `maxAttachmentBytes`. `mail.send` accepts attachments as `{name, contentType, contentBase64}` up to
+attachments and is refused when one is larger than `maxAttachmentBytes` or is an attached
+message. `mail.send` accepts attachments as `{name, contentType, contentBase64}` up to
 25 MiB total.
 
 The recipient list accepts exact addresses (`ops@example.com`), domain wildcards

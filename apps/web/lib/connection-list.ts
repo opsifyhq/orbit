@@ -4,6 +4,8 @@
  * survives the back button.
  */
 
+import { VISIBILITY_LABELS } from "./access.ts";
+
 /**
  * How a connection stands. `blocked` is `expired` or `revoked`: the only statuses that
  * stop an agent using it. A failed check (`error`) is advisory; agents can still use it.
@@ -34,11 +36,10 @@ export const SORT_LABEL: Record<ConnectionSort, string> = {
   name: "Name",
   checked: "Recently checked",
 };
-export const ACCESS_LABEL: Record<string, string> = { private: "Private", team: "Team", org: "Organization" };
 
 const STATUSES = new Set<string>(Object.keys(STATUS_LABEL));
 const SORTS = new Set<string>(Object.keys(SORT_LABEL));
-const ACCESS = new Set<string>(["all", ...Object.keys(ACCESS_LABEL)]);
+const ACCESS = new Set<string>(["all", ...Object.keys(VISIBILITY_LABELS)]);
 
 interface Params {
   get(name: string): string | null;
@@ -95,6 +96,11 @@ export function connectionHealth(connection: Pick<ListedConnection, "status" | "
   return connection.status === "active" && connection.lastCheckedAt ? "connected" : "unchecked";
 }
 
+/** Whether a service also works without a credential, from its connector's `auth` list. */
+export function credentialOptional(auth: unknown): boolean {
+  return Array.isArray(auth) && auth.includes("none");
+}
+
 /** Search, team and access: every filter except status, which the segment counts split. */
 export function matchesBase(
   connection: ListedConnection,
@@ -115,21 +121,26 @@ export function listConnections<T extends ListedConnection>(
   connections: T[],
   params: ConnectionListParams,
   scopeLabel?: (scope: string) => string,
+  /** Whether the connector with this slug works without a credential. */
+  optionalCredential: (slug: string) => boolean = () => false,
 ): { visible: T[]; counts: Record<StatusFilter, number> } {
   const base = connections.filter((connection) => matchesBase(connection, params, scopeLabel));
   const counts: Record<StatusFilter, number> = { all: base.length, blocked: 0, error: 0, unchecked: 0, connected: 0 };
   for (const connection of base) counts[connectionHealth(connection)] += 1;
   const filtered =
     params.status === "all" ? base : base.filter((connection) => connectionHealth(connection) === params.status);
-  return { visible: sortConnections(filtered, params.sort), counts };
+  return { visible: sortConnections(filtered, params.sort, optionalCredential), counts };
 }
 
 /** Lower comes first: what stops agents, then what may, then what is merely unknown. */
-export function attentionRank(connection: ListedConnection): number {
+export function attentionRank(
+  connection: ListedConnection,
+  optionalCredential: (slug: string) => boolean = () => false,
+): number {
   const health = connectionHealth(connection);
   if (health === "blocked") return 0;
   if (health === "error") return 1;
-  if (!connection.hasCredential) return 2;
+  if (!connection.hasCredential && !optionalCredential(connection.connectorSlug)) return 2;
   if (health === "unchecked") return 3;
   return 4;
 }
@@ -137,13 +148,17 @@ export function attentionRank(connection: ListedConnection): number {
 const byName = (a: ListedConnection, b: ListedConnection) =>
   a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }) || a.id.localeCompare(b.id);
 
-export function sortConnections<T extends ListedConnection>(connections: T[], sort: ConnectionSort): T[] {
+export function sortConnections<T extends ListedConnection>(
+  connections: T[],
+  sort: ConnectionSort,
+  optionalCredential?: (slug: string) => boolean,
+): T[] {
   const sorted = [...connections];
   if (sort === "checked") {
     // Never checked sinks to the end.
     sorted.sort((a, b) => (b.lastCheckedAt ?? "").localeCompare(a.lastCheckedAt ?? "") || byName(a, b));
   } else if (sort === "attention") {
-    sorted.sort((a, b) => attentionRank(a) - attentionRank(b) || byName(a, b));
+    sorted.sort((a, b) => attentionRank(a, optionalCredential) - attentionRank(b, optionalCredential) || byName(a, b));
   } else {
     sorted.sort(byName);
   }

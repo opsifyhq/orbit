@@ -95,6 +95,7 @@ pub const PLATFORM_ONLY_HARNESS_SETTINGS: &[&str] = &[
     "binary",
     "extraArgs",
     "orbitMcp",
+    "orbitSkills",
     "orbitToolDeniedActions",
     "serverUrl",
 ];
@@ -684,6 +685,10 @@ pub enum HarnessErrorKind {
     Protocol,
     Internal,
 }
+
+/// `details.code` of a [`HarnessError`]: the session the run should resume does not exist
+/// on this worker. Asking for it again fails the same way; a run without it starts anew.
+pub const SESSION_MISSING_CODE: &str = "session_missing";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

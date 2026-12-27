@@ -150,18 +150,16 @@ pub struct NewExecution<'a> {
 /// (`$4 = false`) the partial index `executions_unarchived_idx` (migration 0067) answers
 /// it with an index-only scan, so the cost follows the retention window rather than
 /// all history. `archived = true` or unset still counts every matching row (#209).
-pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
+pub fn list_executions_total_sql() -> String {
+    format!(
+        r#"
     SELECT COUNT(*) FROM executions e
     JOIN agents a ON a.id = e.agent_id
     WHERE e.org_id = $1
       AND ($2::text IS NULL OR e.status = ANY(string_to_array($2, ',')))
       AND ($3::uuid IS NULL OR e.agent_id = $3)
       AND ($4::boolean IS NULL OR ($4 = FALSE AND e.archived_at IS NULL) OR ($4 = TRUE AND e.archived_at IS NOT NULL))
-      AND ($5::bool OR a.owner_user_id = $6
-           OR CASE WHEN $8::bool AND a.owner_team_id IS NOT NULL
-                THEN a.owner_team_id = ANY($7)
-                ELSE a.visibility = 'org'
-                     OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $6 AND lm.role = 'lead') END)
+      AND {visible}
       AND ($9::text IS NULL OR position(lower($9) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', '') || ' ' || array_to_string(e.action_targets, ' '))) > 0
            OR (length($9) >= 8 AND starts_with(e.id::text, lower($9))))
       AND ($10::timestamptz IS NULL OR e.created_at >= $10)
@@ -169,7 +167,10 @@ pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
       AND ($12::boolean IS NULL OR $12 = (e.status = 'awaiting_approval' OR (
            e.status IN ('dispatched', 'running') AND EXISTS (
                SELECT 1 FROM approvals p WHERE p.execution_id = e.id AND p.status = 'pending'))))
-"#;
+"#,
+        visible = crate::access::visible("a", 5)
+    )
+}
 
 /// The retention job's archive step (`$1` cutoff), across all organizations. The partial
 /// index `executions_archive_due_idx` (migration 0067) finds the due rows (#209).
@@ -198,6 +199,30 @@ pub(crate) const AGENT_HAS_ROOM: &str = r#"(
           AND other.input #>> '{provenance,source}' IS DISTINCT FROM 'runtime'
     ) < COALESCE((v.spec #>> '{resources,maxConcurrentExecutions}')::int, 1)
 )"#;
+
+/// SQL for `action_not_done` in every UPDATE that ends a run of `executions e`, evaluated
+/// before its open approvals are expired. An unanswered request counts; one withdrawn
+/// because the run ended does not.
+pub(crate) const ACTION_NOT_DONE: &str = r#"EXISTS (
+        SELECT 1 FROM approvals p WHERE p.execution_id = e.id
+          AND (p.status = 'rejected'
+               OR (p.status = 'expired' AND p.decided_at >= p.expires_at)
+               OR (p.status = 'pending' AND p.expires_at <= now())))
+      OR EXISTS (
+        SELECT 1 FROM execution_events ev WHERE ev.execution_id = e.id
+          AND ev.kind = 'tool_call' AND ev.data->>'decision' = 'deny')
+      -- A failed call counts unless the same call worked later. One that ended
+      -- with its approval is counted by the approval above.
+      OR EXISTS (
+        SELECT 1 FROM execution_events ev WHERE ev.execution_id = e.id
+          AND ev.kind = 'tool_call' AND ev.data->>'callOutcome' = 'not_applied'
+          AND NOT ev.data ? 'approvalRefused'
+          AND NOT EXISTS (
+            SELECT 1 FROM execution_events done
+            WHERE done.execution_id = ev.execution_id AND done.seq > ev.seq
+              AND done.kind = 'tool_call'
+              AND done.data->>'callHash' = ev.data->>'callHash'
+              AND NOT done.data ? 'callOutcome'))"#;
 
 impl Store {
     /// Insert a queued execution. When `idempotency_key` is supplied, a duplicate request
@@ -332,6 +357,25 @@ impl Store {
     /// Only the status, for loops that wait for a run to end: its input and output can be
     /// large. `None` is a status this build does not know. `org_id` is for callers that
     /// answer for one organization.
+    /// The run's status and the number of its last event, as they were at one moment.
+    pub async fn execution_progress(
+        &self,
+        org_id: Uuid,
+        execution_id: Uuid,
+    ) -> StoreResult<(Option<ExecutionStatus>, i64)> {
+        let (status, last_seq): (String, i64) = sqlx::query_as(
+            "SELECT e.status, COALESCE((SELECT max(v.seq) FROM execution_events v \
+                                        WHERE v.execution_id = e.id), 0) \
+             FROM executions e WHERE e.id = $1 AND e.org_id = $2",
+        )
+        .bind(execution_id)
+        .bind(org_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("execution".into()))?;
+        Ok((ExecutionStatus::parse(&status), last_seq))
+    }
+
     pub async fn execution_status(
         &self,
         org_id: Option<Uuid>,
@@ -419,7 +463,7 @@ impl Store {
         };
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         let rows = sqlx::query_as::<_, ExecutionRecord>(
-            r#"
+            sqlx::AssertSqlSafe(format!(r#"
             SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id
                                 AND p.status = 'pending') AS waiting_for_approval,
                    (SELECT v.version FROM agent_versions v WHERE v.id = e.agent_version_id) AS agent_version,
@@ -431,11 +475,7 @@ impl Store {
               AND ($3::uuid IS NULL OR e.agent_id = $3)
               AND ($4::timestamptz IS NULL OR (e.created_at, e.id) < ($4::timestamptz, $5::uuid))
               AND ($6::boolean IS NULL OR ($6 = FALSE AND e.archived_at IS NULL) OR ($6 = TRUE AND e.archived_at IS NOT NULL))
-              AND ($8::bool OR a.owner_user_id = $9
-                   OR CASE WHEN $11::bool AND a.owner_team_id IS NOT NULL
-                        THEN a.owner_team_id = ANY($10)
-                        ELSE a.visibility = 'org'
-                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)
+              AND {visible}
               AND ($12::text IS NULL OR position(lower($12) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', '') || ' ' || array_to_string(e.action_targets, ' '))) > 0
                    OR (length($12) >= 8 AND starts_with(e.id::text, lower($12))))
               AND ($13::timestamptz IS NULL OR e.created_at >= $13)
@@ -445,7 +485,7 @@ impl Store {
                        SELECT 1 FROM approvals p WHERE p.execution_id = e.id AND p.status = 'pending'))))
             ORDER BY e.created_at DESC, e.id DESC
             LIMIT $7
-            "#,
+            "#, visible = crate::access::visible("a", 8))),
         )
         .bind(org_id)
         .bind(status)
@@ -465,7 +505,7 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
 
-        let total: i64 = sqlx::query_scalar(LIST_EXECUTIONS_TOTAL_SQL)
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(list_executions_total_sql()))
             .bind(org_id)
             .bind(status)
             .bind(agent_id)
@@ -574,9 +614,9 @@ impl Store {
             .map(|s| s.as_str().to_string())
             .collect();
         let mut tx = self.pool.begin().await?;
-        let finished = sqlx::query_as::<_, ExecutionRecord>(
+        let finished = sqlx::query_as::<_, ExecutionRecord>(sqlx::AssertSqlSafe(format!(
             r#"
-            UPDATE executions
+            UPDATE executions e
             SET status = CASE WHEN cancel_requested THEN 'cancelled' ELSE $2 END,
                 output = COALESCE($3, output),
                 error = COALESCE($4, error),
@@ -585,32 +625,12 @@ impl Store {
                 finished_at = now(),
                 updated_at = now(),
                 execution_lease_until = NULL,
-                -- An unanswered request counts; one withdrawn because the run ended does not.
-                action_not_done = EXISTS (
-                    SELECT 1 FROM approvals p WHERE p.execution_id = executions.id
-                      AND (p.status = 'rejected'
-                           OR (p.status = 'expired' AND p.decided_at >= p.expires_at)
-                           OR (p.status = 'pending' AND p.expires_at <= now())))
-                  OR EXISTS (
-                    SELECT 1 FROM execution_events ev WHERE ev.execution_id = executions.id
-                      AND ev.kind = 'tool_call' AND ev.data->>'decision' = 'deny')
-                  -- A failed call counts unless the same call worked later. One that ended
-                  -- with its approval is counted by the approval above.
-                  OR EXISTS (
-                    SELECT 1 FROM execution_events ev WHERE ev.execution_id = executions.id
-                      AND ev.kind = 'tool_call' AND ev.data->>'callOutcome' = 'not_applied'
-                      AND NOT ev.data ? 'approvalRefused'
-                      AND NOT EXISTS (
-                        SELECT 1 FROM execution_events done
-                        WHERE done.execution_id = ev.execution_id AND done.seq > ev.seq
-                          AND done.kind = 'tool_call'
-                          AND done.data->>'callHash' = ev.data->>'callHash'
-                          AND NOT done.data ? 'callOutcome'))
+                action_not_done = {ACTION_NOT_DONE}
             WHERE id = $1
               AND status = ANY($7)
             RETURNING *
             "#,
-        )
+        )))
         .bind(execution_id)
         .bind(status.as_str())
         .bind(output)
@@ -695,7 +715,8 @@ impl Store {
     }
 
     /// Latest resumable session for an A2A context on one agent. Context ids are opaque
-    /// strings supplied by the A2A client and scoped to the agent.
+    /// strings supplied by the A2A client and scoped to the agent. A rerun is a
+    /// conversation of its own that the client never saw.
     pub async fn find_a2a_context_session(
         &self,
         org_id: Uuid,
@@ -707,7 +728,10 @@ impl Store {
             SELECT session_ref FROM executions
             WHERE org_id = $1 AND agent_id = $2
               AND input->'payload'->'a2a'->>'contextId' = $3
+              -- For executions_a2a_context_idx.
+              AND md5(input->'payload'->'a2a'->>'contextId') = md5($3)
               AND session_ref IS NOT NULL
+              AND NOT input ? 'rerunOf'
             ORDER BY created_at DESC
             LIMIT 1
             "#,
@@ -995,6 +1019,12 @@ impl Store {
                           AND (p.agent_scope <> 'selected' OR e.agent_id = ANY(p.agent_ids))
                           AND (a.visibility = 'org' OR a.owner_team_id = p.owner_team_id)
                       ))
+                      -- A worker started for one other run never asks for work.
+                      AND NOT EXISTS (
+                          SELECT 1 FROM worker_launches l
+                          WHERE l.worker_token_id = h.token_id
+                            AND l.single_execution_id <> e.id
+                      )
                 ) AS stranded
                 FROM executions e
                 JOIN agents a ON a.id = e.agent_id

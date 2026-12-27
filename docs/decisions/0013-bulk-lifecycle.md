@@ -1,5 +1,6 @@
 # 0013 — Bulk lifecycle: agents archive, skills delete only
 
+Status: **Accepted** and implemented.
 Date: 2026-11-20
 
 ## Context

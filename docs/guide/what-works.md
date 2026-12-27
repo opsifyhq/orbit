@@ -47,7 +47,7 @@ The steps and their limits are in
 
 | Connector | State |
 |---|---|
-| Kubernetes | Reading and controlled recovery as tools, with approvals. Reading pods, events and logs was verified on a kind cluster. Watching one Deployment is set up through the API and has no screen yet; see [Kubernetes connector](kubernetes-connector.md) |
+| Kubernetes | Reading and controlled recovery as tools, with approvals. Reading pods, events and logs was verified on a kind cluster. Watching one Deployment is set up through the API; its incidents and reports are under **Start work → Check namespace access → Review incident reports of watched Deployments**. See [Kubernetes connector](kubernetes-connector.md) |
 | S3, Exchange (EWS) | Tools through the broker. Test Exchange against your own server before you rely on it; see [Exchange connector](exchange-connector.md) |
 | X | Search gives a run its context; posting goes through the broker. A live post is an opt-in test; see [X connector](x-connector.md) |
 | Telegram | Notifications work. There are no Telegram tools for agents |
@@ -68,7 +68,8 @@ The steps and their limits are in
 
 - A generic harness.
 - Event and webhook triggers.
-- Screens for standing duties (responsibilities) and for watching a Deployment: API only.
+- Screens for standing duties (responsibilities) and for setting up the watch of a
+  Deployment: API only.
 - An outbound A2A client and A2A push notifications. Publishing agents and teams as
   [A2A](a2a.md) servers works.
 - Shared connections, quotas for an organization, a marketplace.

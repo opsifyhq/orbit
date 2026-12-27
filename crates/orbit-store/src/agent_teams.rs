@@ -1,6 +1,7 @@
 //! Agent teams and sequential team runs.
 
 use chrono::Utc;
+use orbit_domain::TriggerSpec;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -39,6 +40,24 @@ pub struct NewWorkflowStep<'a> {
 /// years ahead; anything a replica writes when it takes a turn is in the past.
 pub const WORK_RUN_GATE_YEARS: i64 = 50;
 
+/// Store the schedules of a team that was just written, with its access fields.
+async fn sync_triggers_of(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    team: &AgentTeam,
+    triggers: &[TriggerSpec],
+) -> StoreResult<()> {
+    crate::triggers::sync_team_triggers_tx(
+        tx,
+        team.org_id,
+        team.id,
+        triggers,
+        team.owner_user_id,
+        team.owner_team_id,
+        &team.visibility,
+    )
+    .await
+}
+
 impl Store {
     #[allow(clippy::too_many_arguments)]
     pub async fn create_agent_team(
@@ -48,6 +67,20 @@ impl Store {
         description: &str,
         definition: &Value,
         created_by: Option<Uuid>,
+    ) -> StoreResult<AgentTeam> {
+        self.create_agent_team_with_triggers(org_id, name, description, definition, created_by, &[])
+            .await
+    }
+
+    /// A new team and its schedules, or neither.
+    pub async fn create_agent_team_with_triggers(
+        &self,
+        org_id: Uuid,
+        name: &str,
+        description: &str,
+        definition: &Value,
+        created_by: Option<Uuid>,
+        triggers: &[TriggerSpec],
     ) -> StoreResult<AgentTeam> {
         let mut tx = self.begin().await?;
         let mut team = sqlx::query_as::<_, AgentTeam>(
@@ -70,6 +103,7 @@ impl Store {
         .await?;
         self.keep_new_item_team(&mut tx, "agent_teams", team.id, &mut team.owner_team_id)
             .await?;
+        sync_triggers_of(&mut tx, &team, triggers).await?;
         tx.commit().await?;
         Ok(team)
     }
@@ -80,18 +114,15 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<AgentTeam>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, AgentTeam>(
+        Ok(sqlx::query_as::<_, AgentTeam>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT * FROM agent_teams
             WHERE org_id = $1
-              AND ($2::bool OR owner_user_id = $3
-                   OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($4)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY created_at DESC
             "#,
-        )
+            visible = crate::access::visible("agent_teams", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)
@@ -180,6 +211,7 @@ impl Store {
     /// Replace a team's name, description and definition. With `expected_updated_at`, the
     /// write only happens when the team was not changed since the caller read it; a stale
     /// write is a conflict (#432).
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_agent_team(
         &self,
         org_id: Uuid,
@@ -188,7 +220,9 @@ impl Store {
         description: &str,
         definition: &Value,
         expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+        triggers: Option<&[TriggerSpec]>,
     ) -> StoreResult<AgentTeam> {
+        let mut tx = self.pool.begin().await?;
         let updated = sqlx::query_as::<_, AgentTeam>(
             r#"
             UPDATE agent_teams
@@ -204,8 +238,12 @@ impl Store {
         .bind(description)
         .bind(definition)
         .bind(expected_updated_at)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        if let (Some(team), Some(triggers)) = (&updated, triggers) {
+            sync_triggers_of(&mut tx, team, triggers).await?;
+        }
+        tx.commit().await?;
         match updated {
             Some(team) => Ok(team),
             None if expected_updated_at.is_some()
@@ -424,6 +462,16 @@ impl Store {
         .map_err(Into::into)
     }
 
+    /// Only the status of a run, for a reader that asks again and again.
+    pub async fn team_run_status(&self, org_id: Uuid, run_id: Uuid) -> StoreResult<String> {
+        sqlx::query_scalar("SELECT status FROM team_runs WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(run_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| StoreError::NotFound("team run".into()))
+    }
+
     pub async fn get_team_run(&self, org_id: Uuid, run_id: Uuid) -> StoreResult<TeamRun> {
         sqlx::query_as::<_, TeamRun>(
             "SELECT r.*, EXISTS (SELECT 1 FROM approvals p JOIN executions e ON e.id = p.execution_id \
@@ -478,7 +526,7 @@ impl Store {
         };
         let query = query.map(like_literal);
         let rows = sqlx::query_as::<_, TeamRun>(
-            r#"
+            sqlx::AssertSqlSafe(format!(r#"
             SELECT r.*, EXISTS (SELECT 1 FROM approvals p JOIN executions e ON e.id = p.execution_id
                                 WHERE e.team_run_id = r.id AND p.status = 'pending') AS waiting_for_approval
             FROM team_runs r
@@ -494,14 +542,10 @@ impl Store {
                    OR t.name ILIKE '%' || $9 || '%'
                    OR r.status ILIKE '%' || $9 || '%')
               AND ($10::timestamptz IS NULL OR (r.created_at, r.id) < ($10::timestamptz, $11::uuid))
-              AND ($3::bool OR t.owner_user_id = $4
-                   OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
-                        THEN t.owner_team_id = ANY($5)
-                        ELSE t.visibility = 'org'
-                             OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY r.created_at DESC, r.id DESC
             LIMIT $8
-            "#,
+            "#, visible = crate::access::visible("t", 3))),
         )
         .bind(org_id)
         .bind(archived)
@@ -517,7 +561,7 @@ impl Store {
         .bind(ids)
         .fetch_all(&self.pool)
         .await?;
-        let total: i64 = sqlx::query_scalar(
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT COUNT(*) FROM team_runs r
             JOIN agent_teams t ON t.id = r.team_id AND t.org_id = r.org_id
@@ -531,13 +575,10 @@ impl Store {
                    OR r.input ->> 'task' ILIKE '%' || $8 || '%'
                    OR t.name ILIKE '%' || $8 || '%'
                    OR r.status ILIKE '%' || $8 || '%')
-              AND ($3::bool OR t.owner_user_id = $4
-                   OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
-                        THEN t.owner_team_id = ANY($5)
-                        ELSE t.visibility = 'org'
-                             OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
+              AND {visible}
             "#,
-        )
+            visible = crate::access::visible("t", 3)
+        )))
         .bind(org_id)
         .bind(archived)
         .bind(privileged)
@@ -841,46 +882,6 @@ impl Store {
         .await?)
     }
 
-    pub async fn update_team_run(
-        &self,
-        run_id: Uuid,
-        status: &str,
-        output: Option<&Value>,
-        error: Option<&str>,
-    ) -> StoreResult<TeamRun> {
-        let finished = matches!(status, "succeeded" | "failed" | "cancelled");
-        // As in `finish_team_run`, a run that ends closes its running steps (#431).
-        sqlx::query_as::<_, TeamRun>(
-            r#"
-            WITH run AS (
-                UPDATE team_runs
-                SET status = $2, output = COALESCE($3, output), error = $4,
-                    finished_at = CASE WHEN $5 THEN now() ELSE finished_at END,
-                    updated_at = now()
-                WHERE id = $1
-                  AND (status NOT IN ('succeeded', 'failed', 'cancelled') OR status = $2)
-                RETURNING *
-            ), closed AS (
-                UPDATE team_steps
-                SET status = 'cancelled',
-                    error = CASE WHEN $2 = 'cancelled' THEN error
-                                 ELSE 'stopped because the run ended' END,
-                    finished_at = now(), updated_at = now()
-                WHERE $5 AND run_id IN (SELECT id FROM run) AND status IN ('running', 'needs_attention')
-            )
-            SELECT * FROM run
-            "#,
-        )
-        .bind(run_id)
-        .bind(status)
-        .bind(output)
-        .bind(error)
-        .bind(finished)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| StoreError::Conflict("team run is already finished".into()))
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn create_team_step(
         &self,
@@ -1059,6 +1060,7 @@ impl Store {
     pub async fn list_team_steps(&self, run_id: Uuid) -> StoreResult<Vec<TeamStep>> {
         Ok(sqlx::query_as::<_, TeamStep>(
             "SELECT s.*, a.name AS agent_name, e.started_at AS execution_started_at, \
+             e.status AS execution_status, \
              EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = s.execution_id \
              AND p.status = 'pending') AS waiting_for_approval FROM team_steps s \
              LEFT JOIN agents a ON a.id = s.agent_id AND a.org_id = s.org_id \
@@ -1118,25 +1120,6 @@ impl Store {
         .bind(reported_via)
         .fetch_optional(&self.pool)
         .await?)
-    }
-
-    /// Park a running step whose execution succeeded without what the workflow needs
-    /// to go on (#610). Conditional on `status = 'running'`, like every settlement.
-    pub async fn park_team_step(
-        &self,
-        step_id: Uuid,
-        output: Option<&Value>,
-        reason: &str,
-    ) -> StoreResult<Option<TeamStep>> {
-        self.finish_team_step_with_outcome(
-            step_id,
-            "needs_attention",
-            output,
-            Some(reason),
-            None,
-            None,
-        )
-        .await
     }
 
     /// A person's decision on a parked step: `Some(outcome)` settles it as succeeded

@@ -381,6 +381,63 @@ async fn self_learning_settings_default_off_and_validate() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
+    // It can be switched off when its provider is disabled, and when it is gone.
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            None,
+            &format!("learning-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": "http://localhost:8000/v1" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let save = |enabled: bool| {
+        send(
+            &app.router,
+            auth_json(
+                "PUT",
+                "/api/v1/settings/self-learning",
+                "test-token",
+                json!({ "settings": { "enabled": enabled, "mode": "propose", "providerId": provider.id, "model": "m" } }),
+            ),
+        )
+    };
+    let (status, body) = save(true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stored = app
+        .store
+        .get_platform_setting("self_learning")
+        .await
+        .unwrap()
+        .unwrap();
+    for gone in [false, true] {
+        if gone {
+            app.store
+                .delete_provider(app.org_id, provider.id)
+                .await
+                .unwrap();
+        } else {
+            sqlx::query("UPDATE providers SET enabled = false WHERE id = $1")
+                .bind(provider.id)
+                .execute(app.store.pool())
+                .await
+                .unwrap();
+        }
+        app.store
+            .set_platform_setting("self_learning", &stored, None)
+            .await
+            .unwrap();
+        let (status, body) = save(true).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let (status, body) = save(false).await;
+        assert_eq!(status, StatusCode::OK, "gone: {gone}: {body}");
+        assert_eq!(body["enabled"], false);
+    }
+
     let (status, list) = send(&app.router, get("/api/v1/self-learning/proposals")).await;
     assert_eq!(status, StatusCode::OK, "{list}");
     assert!(list.is_array());

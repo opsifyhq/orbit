@@ -67,9 +67,6 @@ fn unreadable(reason: impl Into<String>) -> Read {
     Read::Final(DeliveryVerification::Unreadable, reason.into())
 }
 
-/// One `GET`. `Err` carries why the instance could not be read: a refusal, an
-/// outage and a timeout all look the same from here, and none of them says that
-/// something is absent.
 struct Answer {
     status: reqwest::StatusCode,
     next_page: bool,

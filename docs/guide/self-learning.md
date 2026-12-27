@@ -64,5 +64,4 @@ provider or model, needs every permission (an Owner), not just `settings:write`.
 API: `GET /api/v1/self-learning/proposals`, `GET /api/v1/self-learning/proposals/{id}`,
 `POST .../{id}/approve|apply|reject`, `POST /api/v1/self-learning/analyze/{execution_id}`.
 Agent and Skill pages show an **Improvements** section with evidence, proposed text and
-approve/reject actions. Applied changes affect future executions only. Live provider E2E is
-the final external gate.
+approve/reject actions. Applied changes affect future executions only.

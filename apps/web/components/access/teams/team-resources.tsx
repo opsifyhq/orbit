@@ -44,10 +44,11 @@ import {
   type TeamAccessSummary,
   type TeamResourceItem,
 } from "@/lib/access-teams";
-import { partialAgents } from "@/lib/agent-list";
+import { fetchAllPages, listPagePath, type ListPage } from "@/lib/all-pages";
+import { partialList } from "@/lib/agent-list";
 import { request } from "@/lib/http";
 import { humanizeIdentifier } from "@/lib/presentation";
-import { fetchAllAgents, useAllAgents } from "@/lib/queries";
+import { useAllAgents } from "@/lib/queries";
 import { bulkSharingInvalidationKeys, queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
 import { cn, formatDateTime, relativeTime } from "@/lib/utils";
@@ -281,7 +282,8 @@ export function TeamResources({
           <Link href={ACCESS_ROUTES.policy} className="font-medium text-foreground underline underline-offset-2">
             Access → Policy
           </Link>
-          , hides a team-owned resource from other teams even when its visibility is Organization.
+          , shows a team-owned resource to every member of that team, even when its visibility is
+          Private, and hides it from other teams, even when its visibility is Organization.
           This list shows what {teamName} owns plus organization-wide resources with no owning team;
           notifications are delivery records, not shareable resources, so they are not listed.
         </p>
@@ -445,13 +447,9 @@ const ADDABLE_TYPES = [
 type Shareable = { id: string; name: string; ownerTeamId?: string | null; visibility: string };
 
 /** What can be picked; `note` says when it is not everything. */
-async function listShareable(path: string): Promise<{ items: Shareable[]; note: string | null }> {
-  if (path !== "agents") {
-    const page = await request<{ items: Shareable[] }>(`/api/v1/${path}?limit=500`);
-    return { items: page.items, note: null };
-  }
-  const page = await fetchAllAgents();
-  return { items: page.items, note: partialAgents(page) };
+async function listShareable(path: string, noun: string): Promise<{ items: Shareable[]; note: string | null }> {
+  const page = await fetchAllPages((cursor) => request<ListPage<Shareable>>(listPagePath(`/api/v1/${path}`, cursor)));
+  return { items: page.items, note: partialList(page, noun) };
 }
 
 type BulkResult = { updated: string[]; failed: Array<{ id: string; message: string }> };
@@ -477,10 +475,10 @@ function AddResourcesDialog({
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [visibility, setVisibility] = useState("");
-  const path = ADDABLE_TYPES.find((entry) => entry.value === type)?.path ?? "agents";
+  const chosenType = ADDABLE_TYPES.find((entry) => entry.value === type) ?? ADDABLE_TYPES[0];
   const list = useQuery({
     queryKey: ["team-add-resources", type],
-    queryFn: () => listShareable(path),
+    queryFn: () => listShareable(chosenType.path, chosenType.label.toLowerCase()),
   });
 
   const candidates = (list.data?.items ?? []).filter((item) => item.ownerTeamId !== teamId);
@@ -592,7 +590,7 @@ function AddResourcesDialog({
               {visible.length === 0 ? (
                 <li className="px-3 py-3 text-[13px] text-muted-foreground">
                   {candidates.length === 0
-                    ? `All ${ADDABLE_TYPES.find((entry) => entry.value === type)?.label.toLowerCase() ?? "resources"} ${list.data?.note ? "listed here" : "you can see"} are already owned by ${teamName}.`
+                    ? `All ${chosenType.label.toLowerCase()} ${list.data?.note ? "listed here" : "you can see"} are already owned by ${teamName}.`
                     : `Nothing matches “${query}”.`}
                 </li>
               ) : null}

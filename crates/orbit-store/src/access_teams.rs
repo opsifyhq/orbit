@@ -237,6 +237,49 @@ impl Store {
 }
 
 impl Store {
+    /// What every access check needs: the user's team roles and the stored value of the
+    /// `team_isolation` setting (`None` when it was never saved), in one read.
+    pub async fn user_access(
+        &self,
+        org_id: Uuid,
+        user_id: Uuid,
+    ) -> StoreResult<(Vec<(Uuid, String)>, Option<serde_json::Value>)> {
+        let (teams, roles, isolation): (Vec<Uuid>, Vec<String>, Option<serde_json::Value>) =
+            sqlx::query_as(
+                r#"
+                SELECT COALESCE(array_agg(m.team_id), '{}'), COALESCE(array_agg(m.role), '{}'),
+                       (SELECT value FROM platform_settings WHERE key = 'team_isolation')
+                FROM team_members m
+                JOIN access_teams t ON t.id = m.team_id
+                WHERE t.org_id = $1 AND m.user_id = $2
+                "#,
+            )
+            .bind(org_id)
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok((teams.into_iter().zip(roles).collect(), isolation))
+    }
+
+    /// The teams with one of these slugs and the user's role in each (`None` when not in it).
+    pub async fn teams_by_slug_with_role(
+        &self,
+        org_id: Uuid,
+        user_id: Uuid,
+        slugs: &[&str],
+    ) -> StoreResult<Vec<(Uuid, String, Option<String>)>> {
+        Ok(sqlx::query_as(
+            "SELECT t.id, t.slug, m.role FROM access_teams t \
+             LEFT JOIN team_members m ON m.team_id = t.id AND m.user_id = $2 \
+             WHERE t.org_id = $1 AND t.slug = ANY($3)",
+        )
+        .bind(org_id)
+        .bind(user_id)
+        .bind(slugs)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn list_user_team_roles(
         &self,
         org_id: Uuid,

@@ -154,10 +154,13 @@ kind: Connection
 metadata: { name: team-github }
 spec:
   connector: github
-  scopes: [repo:read]
-  config: { owner: acme }
+  scopes: [issues.list, issues.get, repo.checkout]
+  config: { defaultRepository: acme/app }
 credentials: { required: true, note: ... }
 ```
+
+`scopes` lists the capabilities this connection lets agents use. Leave it empty for no limit;
+a name that is not a capability of the connector allows nothing.
 
 ### Provider
 
@@ -349,7 +352,7 @@ ignored credential fields and what to set after import.
 
 Writes go through the same handlers as the UI, so limits, ownership, validation and the
 normal `*.created` / `*.updated` audit entries are identical. What can be
-checked in the documents themselves is checked before the first write. Licence limits, the
+checked in the documents themselves is checked before the first write. License limits, the
 right to give a worker infrastructure tools, and the rules of a team that depend on its
 agents and connections (native mode, autonomy, the connection of a work source) are only
 checked when that document is written. When one of these or a database error interrupts a
@@ -367,7 +370,7 @@ connections and providers, existing credential-like keys in the stored config.
 
 The importer needs the permission to create the resource (`agents:write` for agents and
 skills, `connections:write`, `providers:write`, `triggers:write`, `settings:write` for worker
-profiles, teams and tool policies), also for a dry run. Updating additionally requires
+setups, teams and tool policies), also for a dry run. Updating additionally requires
 that you may manage the existing resource. Imported resources are owned by the importer
 like any other create.
 

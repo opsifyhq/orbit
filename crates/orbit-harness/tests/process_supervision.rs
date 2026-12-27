@@ -283,7 +283,11 @@ async fn pi_runs_offline_against_the_one_platform_endpoint() {
             base_url: "http://llm.site.example:8080/v1".into(),
             model: "site-model".into(),
             protocol: Default::default(),
-            headers: Default::default(),
+            headers: [
+                ("X-Tenant".to_string(), "orbit".to_string()),
+                ("X-Gateway-Key".to_string(), "$test-only!key".to_string()),
+            ]
+            .into(),
             request_params: serde_json::json!({}),
             compat: Default::default(),
             context_window: Some(32_768),
@@ -356,6 +360,16 @@ echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"te
     assert_eq!(provider["models"][0]["id"], "site-model");
     assert_eq!(provider["models"][0]["contextWindow"], 32_768);
     assert_eq!(provider["models"][0]["maxTokens"], 4_096);
+    // Pi reads each header from the environment, whatever characters its value has.
+    for (name, value) in [("X-Tenant", "orbit"), ("X-Gateway-Key", "$test-only!key")] {
+        let reference = provider["headers"][name].as_str().unwrap();
+        let variable = reference.strip_prefix('$').unwrap();
+        assert!(
+            env.lines()
+                .any(|line| line == format!("{variable}={value}")),
+            "{name}: {reference}"
+        );
+    }
     assert!(
         !models.to_string().contains("test-only"),
         "the credential is not written to disk"
@@ -467,4 +481,64 @@ async fn recorded_pi_missing_credential_says_what_to_change_in_orbit() {
         "{message}"
     );
     assert!(!message.contains("/login"), "{message}");
+}
+
+/// A harness can print many warnings before the reason it stopped.
+#[tokio::test]
+async fn the_last_error_line_of_a_noisy_harness_is_shown() {
+    let _serial = SERIAL.lock().await;
+    let noisy = "i=0; while [ $i -lt 600 ]; do echo \"warning $i: something é is deprecated\" >&2; i=$((i+1)); done\necho 'the real reason' >&2\nexit 1";
+    for (adapter, name) in [
+        (&PiHarnessAdapter as &dyn HarnessAdapter, "pi"),
+        (&OpenCodeHarnessAdapter, "opencode"),
+        (&orbit_harness::ClaudeCodeHarnessAdapter, "claude"),
+    ] {
+        let stubs = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let mut request = execution_request(adapter, "go");
+        request.workspace.root = ws.path().to_string_lossy().into_owned();
+        request.harness_config = serde_json::json!({ "binary": write_stub(stubs.path(), noisy) });
+        let outcome = adapter.execute(request).await.unwrap();
+        assert_eq!(outcome.status, ExecutionStatus::Failed, "{name}");
+        let message = outcome.error.unwrap().message;
+        assert!(message.ends_with("the real reason"), "{name}: {message}");
+        assert!(message.contains("[truncated]"), "{name}: {message}");
+        assert!(message.len() < 4_200, "{name}: {}", message.len());
+    }
+}
+
+/// The control plane starts a new session when it knows that the old one is gone.
+#[tokio::test]
+async fn a_lost_claude_code_session_has_its_own_code() {
+    let _serial = SERIAL.lock().await;
+    let adapter = orbit_harness::ClaudeCodeHarnessAdapter;
+    for (reason, code) in [
+        (
+            "resume_target_not_found",
+            serde_json::json!(orbit_contracts::SESSION_MISSING_CODE),
+        ),
+        ("other", serde_json::Value::Null),
+    ] {
+        for exit in [0, 1] {
+            let stubs = tempfile::tempdir().unwrap();
+            let ws = tempfile::tempdir().unwrap();
+            let script = format!(
+                r#"echo '{{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: abc"],"startup_failure_reason":"{reason}"}}'
+exit {exit}"#
+            );
+            let mut request = execution_request(&adapter, "go");
+            request.workspace.root = ws.path().to_string_lossy().into_owned();
+            request.harness_config =
+                serde_json::json!({ "binary": write_stub(stubs.path(), &script) });
+            let outcome = adapter.execute(request).await.unwrap();
+            assert_eq!(outcome.status, ExecutionStatus::Failed);
+            let error = outcome.error.unwrap();
+            assert!(
+                error.message.contains("No conversation found"),
+                "{}",
+                error.message
+            );
+            assert_eq!(error.details["code"], code, "{reason} {exit}");
+        }
+    }
 }

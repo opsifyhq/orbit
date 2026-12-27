@@ -55,15 +55,29 @@ pub fn custom_ca_certificates() -> Vec<Vec<u8>> {
 /// The certificates of the bundles that a TLS client accepts. One that it refuses would
 /// keep the client from being built, so it is logged and left out.
 fn usable_certificates(paths: &[(&str, String)]) -> Vec<Vec<u8>> {
+    let accepts = |blocks: &[&[u8]]| {
+        let mut builder = reqwest::Client::builder().tls_built_in_root_certs(false);
+        for block in blocks {
+            builder = builder.add_root_certificate(reqwest::Certificate::from_pem(block)?);
+        }
+        builder.build()
+    };
+    let certificates = certificates_of(paths);
+    // A bundle can hold more than a hundred certificates: they are tried one at a time only
+    // when they are not accepted together.
+    let all: Vec<&[u8]> = certificates
+        .iter()
+        .map(|(_, _, block)| &block[..])
+        .collect();
+    if all.is_empty() || accepts(&all).is_ok() {
+        return certificates
+            .into_iter()
+            .map(|(_, _, block)| block)
+            .collect();
+    }
     let mut usable = Vec::new();
-    for (var, path, block) in certificates_of(paths) {
-        let accepted = reqwest::Certificate::from_pem(&block).and_then(|certificate| {
-            reqwest::Client::builder()
-                .tls_built_in_root_certs(false)
-                .add_root_certificate(certificate)
-                .build()
-        });
-        match accepted {
+    for (var, path, block) in certificates {
+        match accepts(&[&block]) {
             Ok(_) => usable.push(block),
             Err(error) => {
                 tracing::warn!(%error, path, variable = var, "left out a certificate of the CA bundle that cannot be read");
@@ -251,6 +265,7 @@ fn prefix_eq(a: &[u8], b: &[u8], bits: u8) -> bool {
 /// **blocked**. Configure with:
 ///
 /// * `ORBIT_OUTBOUND_ALLOW_PRIVATE` (default `true`): set `false` to also block private ranges.
+///   Any other value that is not a boolean is logged and read as `false`.
 /// * `ORBIT_OUTBOUND_ALLOWED_HOSTS`: comma-separated hostnames, IPs or CIDRs that are exempt
 ///   (for example `localhost,10.0.0.0/8,ollama.internal`). This is the only way to permit
 ///   loopback or link-local targets. Cloud metadata endpoints can never be allowed.
@@ -302,9 +317,11 @@ impl OutboundPolicy {
     }
 
     pub fn from_env() -> Self {
-        let allow_private = std::env::var("ORBIT_OUTBOUND_ALLOW_PRIVATE")
-            .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
-            .unwrap_or(true);
+        let allow_private = allows_private(
+            std::env::var("ORBIT_OUTBOUND_ALLOW_PRIVATE")
+                .ok()
+                .as_deref(),
+        );
         let allowed = std::env::var("ORBIT_OUTBOUND_ALLOWED_HOSTS").unwrap_or_default();
         let policy = Self::new(allow_private, &allowed);
         match std::env::var("ORBIT_OUTBOUND_MODE") {
@@ -368,6 +385,20 @@ impl OutboundPolicy {
             .iter()
             .any(|entry| entry.matches_ip(written) || entry.matches_ip(reached))
     }
+}
+
+/// `ORBIT_OUTBOUND_ALLOW_PRIVATE`: unset or blank is the default `true`, as the mode reads
+/// a blank value. One that is not a boolean must not leave private ranges open.
+fn allows_private(value: Option<&str>) -> bool {
+    let value = value.filter(|value| !value.trim().is_empty());
+    crate::auth::parse_env_bool("ORBIT_OUTBOUND_ALLOW_PRIVATE", value, true).unwrap_or_else(
+        |error| {
+            // The policy is read again for many requests.
+            static LOGGED: std::sync::Once = std::sync::Once::new();
+            LOGGED.call_once(|| tracing::warn!(%error, "private addresses are blocked"));
+            false
+        },
+    )
 }
 
 /// The address a connection to `ip` ends up at, for the policy: an IPv6 address that
@@ -612,11 +643,15 @@ pub fn describe_request_error(error: &reqwest::Error) -> String {
     } else if error.is_redirect() {
         "request failed (redirect to another host refused)".into()
     } else if error.is_connect() {
-        let text = format!("{error:?}").to_ascii_lowercase();
-        if text.contains("dns") || text.contains("resolve") || text.contains("lookup") {
-            "request failed (dns)".into()
-        } else if text.contains("certificate") || text.contains("tls") || text.contains("ssl") {
+        // The error itself names the URL, and a host can be called `dns` or `tls`. A
+        // certificate error names the host too, so it is recognised first.
+        let text = std::error::Error::source(error)
+            .map(|source| format!("{source:?}").to_ascii_lowercase())
+            .unwrap_or_default();
+        if text.contains("certificate") || text.contains("tls") || text.contains("ssl") {
             "request failed (tls)".into()
+        } else if text.contains("dns") || text.contains("resolve") || text.contains("lookup") {
+            "request failed (dns)".into()
         } else {
             "request failed (connect)".into()
         }
@@ -631,6 +666,45 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    /// Only a value that says so leaves private ranges open.
+    #[test]
+    fn an_unknown_value_blocks_private_addresses() {
+        for value in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("true"),
+            Some("ON"),
+            Some("1"),
+        ] {
+            assert!(allows_private(value), "{value:?}");
+        }
+        for value in ["false", "0", "No", "OFF", "disabled", "flase"] {
+            assert!(!allows_private(Some(value)), "{value}");
+        }
+    }
+
+    /// The words that tell a DNS or TLS failure apart can be part of the host name.
+    #[tokio::test]
+    async fn a_refused_connection_is_not_named_after_its_host() {
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        for host in ["dns-admin.example.com", "tls-proxy.example.com"] {
+            let error = reqwest::Client::builder()
+                .no_proxy()
+                .resolve(host, address)
+                .build()
+                .unwrap()
+                .get(format!("https://{host}:{}/", address.port()))
+                .send()
+                .await
+                .unwrap_err();
+            assert_eq!(describe_request_error(&error), "request failed (connect)");
+        }
     }
 
     #[test]

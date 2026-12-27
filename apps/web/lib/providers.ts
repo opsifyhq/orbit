@@ -54,7 +54,12 @@ export async function createProvider(draft: ProviderDraft, access?: NewItemAcces
   ) as ProviderView;
 }
 
-export async function updateProvider(provider: ProviderView, draft: ProviderDraft): Promise<ProviderView> {
+/** `startedFrom`: the `updatedAt` the edit started from; a save based on an older one is refused. */
+export async function updateProvider(
+  provider: ProviderView,
+  draft: ProviderDraft,
+  startedFrom?: string | null,
+): Promise<ProviderView> {
   return unwrap(
     await api.PATCH("/api/v1/providers/{provider_id}", {
       params: { path: { provider_id: provider.id } },
@@ -63,6 +68,7 @@ export async function updateProvider(provider: ProviderView, draft: ProviderDraf
         config: renderConfig(draft, provider.config ?? {}),
         enabled: draft.enabled,
         ...(draft.credential ? { credential: draft.credential } : {}),
+        expectedUpdatedAt: startedFrom ?? undefined,
       },
     }),
   ) as ProviderView;

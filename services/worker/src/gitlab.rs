@@ -32,7 +32,9 @@ impl std::fmt::Debug for GitLabClientConfig {
     }
 }
 
-fn path_list(config: &Value, key: &str) -> Vec<String> {
+/// The entries of an allowlist, as [`normalize_path`] writes a name to compare it with
+/// them. The connector tools, the checkout and the push all read a list through this.
+pub(crate) fn path_list(config: &Value, key: &str) -> Vec<String> {
     config
         .get(key)
         .and_then(Value::as_array)
@@ -47,8 +49,21 @@ fn path_list(config: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn normalize_path(value: &str) -> String {
+pub(crate) fn normalize_path(value: &str) -> String {
     value.trim().trim_matches('/').to_lowercase()
+}
+
+/// Whether an allowlist holds a project by its id. Which path that is, only the instance
+/// can say.
+pub(crate) fn holds_an_id(allowed: &[String]) -> bool {
+    allowed
+        .iter()
+        .any(|entry| entry.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether a call names a project itself. A null is no name.
+pub(crate) fn names_project(args: &Value) -> bool {
+    !(args["project"].is_null() && args["projectId"].is_null())
 }
 
 impl GitLabClientConfig {
@@ -91,12 +106,32 @@ impl GitLabClientConfig {
                 .any(|allowed| *allowed == normalize_path(path) || *allowed == id.to_string())
     }
 
-    pub(crate) fn project(&self, args: &Value) -> Result<String, String> {
-        let project = args
-            .get("project")
-            .and_then(Value::as_str)
-            .or_else(|| args.get("projectId").and_then(Value::as_str))
-            .or(self.default_project.as_deref())
+    /// The project a call names, else the connection's default. The default stands in only
+    /// for a call that names no project at all, never for a name that cannot be read.
+    fn named(&self, args: &Value) -> Result<String, String> {
+        let keys: &[&str] = if names_project(args) {
+            &["project", "projectId"]
+        } else {
+            &["repository"]
+        };
+        let mut named: Option<String> = None;
+        for key in keys {
+            let name = match &args[*key] {
+                Value::Null => continue,
+                Value::String(name) => name.clone(),
+                Value::Number(id) if id.is_u64() => id.to_string(),
+                _ => return Err(format!("{key} must be a GitLab project path or id")),
+            };
+            if named
+                .as_ref()
+                .is_some_and(|other| normalize_path(other) != normalize_path(&name))
+            {
+                return Err("project and projectId name different projects".into());
+            }
+            named = Some(name);
+        }
+        let project = named
+            .or_else(|| self.default_project.clone())
             .ok_or_else(|| "project is required (or set config.defaultProject)".to_string())?
             .trim()
             .trim_matches('/')
@@ -104,14 +139,29 @@ impl GitLabClientConfig {
         if project.is_empty() || project.chars().any(char::is_whitespace) {
             return Err("project must be a GitLab project path or id".into());
         }
+        Ok(project)
+    }
+
+    pub(crate) fn project(&self, args: &Value) -> Result<String, String> {
+        let project = self.named(args)?;
         if !self.allowed_projects.is_empty()
-            && !self.allowed_projects.contains(&project.to_lowercase())
+            && !self.allowed_projects.contains(&normalize_path(&project))
         {
             return Err(format!(
                 "project {project} is not in the connection's allowedProjects"
             ));
         }
         Ok(project)
+    }
+
+    /// [`Self::project`] for a caller that resolves the project on the instance and then
+    /// asks [`Self::allows`]: where the list holds an id, a path is refused there.
+    pub(crate) fn project_to_resolve(&self, args: &Value) -> Result<String, String> {
+        if holds_an_id(&self.allowed_projects) {
+            self.named(args)
+        } else {
+            self.project(args)
+        }
     }
 
     /// Resolves the group for a group tool. Only `config.groupId` and the optional
@@ -205,6 +255,34 @@ pub(crate) fn page_query(args: &Value) -> Result<String, String> {
         1 => String::new(),
         page => format!("&page={page}"),
     })
+}
+
+/// Send a request to a code host and read its answer, a refusal's as well. From here a
+/// write may have reached the host: no plain message may leave with `?`.
+pub(crate) async fn send(
+    service: &str,
+    request: reqwest::RequestBuilder,
+) -> Result<(reqwest::StatusCode, Value), CallError> {
+    let response = request.send().await.map_err(|error| {
+        CallError::unanswered(
+            orbit_security::never_sent(&error),
+            format!("{service} request failed: {error}"),
+        )
+    })?;
+    let status = response.status();
+    match orbit_security::body::json(response).await {
+        Ok(body) => Ok((status, body)),
+        Err(error) if status.is_success() || matches!(error, BodyError::TooLarge) => {
+            Err(CallError::answered(
+                status.as_u16(),
+                format!("{service} returned {status}, but {error}"),
+            ))
+        }
+        Err(_) => Ok((
+            status,
+            json!({ "message": format!("empty {service} response") }),
+        )),
+    }
 }
 
 /// The answer of a list tool. `more`: this page was full, so there can be another one.
@@ -366,6 +444,28 @@ pub(crate) fn merge_request_branches(args: &Value) -> Result<(String, String), S
     Ok((source.to_owned(), target.to_owned()))
 }
 
+/// The title a merge request is opened with. GitLab has no draft field: the title marks
+/// a draft, so one that is asked for is written there, once.
+pub(crate) fn merge_request_title(args: &Value) -> Result<String, String> {
+    let title = args["title"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "merge request title is required".to_string())?;
+    let draft = match &args["draft"] {
+        Value::Null => false,
+        Value::Bool(draft) => *draft,
+        _ => return Err("draft must be true or false".into()),
+    };
+    let start = title.trim_start().to_lowercase();
+    let marked = ["draft:", "[draft]", "(draft)"]
+        .iter()
+        .any(|mark| start.starts_with(mark));
+    Ok(match draft && !marked {
+        true => format!("Draft: {title}"),
+        false => title.to_owned(),
+    })
+}
+
 /// One merge request to open: the project by id and both branches with the commits
 /// they pointed at when the request was reviewed (#697) or recorded (#698).
 pub(crate) struct MergeTarget<'a> {
@@ -389,17 +489,11 @@ pub(crate) async fn exact_merge_request(
     let stale = "merge request target changed or could not be verified";
     let id = change.repository_id;
     // The project is the reviewed one, by id. A project argument must still name it.
-    let named = match ["project", "projectId"]
-        .into_iter()
-        .any(|key| args[key].is_string())
-    {
-        true => config.project(args)?,
+    let named = match names_project(args) {
+        true => config.project_to_resolve(args)?,
         false => id.to_string(),
     };
-    let title = args["title"]
-        .as_str()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "merge request title is required".to_string())?;
+    let title = merge_request_title(args)?;
     if merge_request_branches(args)? != (change.branch.to_owned(), change.base.to_owned())
         || resolve_project(client, config, &named)
             .await
@@ -428,9 +522,6 @@ pub(crate) async fn exact_merge_request(
         .and_then(Value::as_str)
     {
         payload["description"] = json!(description);
-    }
-    if let Some(draft) = args.get("draft") {
-        payload["draft"] = draft.clone();
     }
     // Addressed by id: a path that is re-pointed after the review cannot redirect it.
     let base = &config.base_url;
@@ -749,24 +840,7 @@ pub async fn invoke(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    // From here a write may have reached GitLab: no plain message may leave with `?`.
-    let response = request.send().await.map_err(|error| {
-        CallError::unanswered(
-            orbit_security::never_sent(&error),
-            format!("GitLab request failed: {error}"),
-        )
-    })?;
-    let status = response.status();
-    let body: Value = match orbit_security::body::json(response).await {
-        Ok(body) => body,
-        Err(error) if status.is_success() || matches!(error, BodyError::TooLarge) => {
-            return Err(CallError::answered(
-                status.as_u16(),
-                format!("GitLab returned {status}, but {error}"),
-            ))
-        }
-        Err(_) => json!({ "message": "empty GitLab response" }),
-    };
+    let (status, body) = send("GitLab", request).await?;
     if !status.is_success() {
         let message = body
             .get("message")
@@ -811,14 +885,13 @@ pub async fn invoke(
     Ok(match capability {
         "merge_requests.get" | "merge_requests.merge" => summarize_mr(&body),
         "merge_requests.approve" | "merge_requests.comment" => body,
-        "pipelines.status" => {
-            let latest = body
-                .as_array()
-                .and_then(|items| items.first())
-                .cloned()
-                .unwrap_or(body);
-            summarize_pipeline(&latest)
-        }
+        "pipelines.status" => match body.as_array().map(|items| items.first()) {
+            Some(None) => {
+                json!({ "status": "none", "message": "no pipeline for this project or ref" })
+            }
+            Some(Some(latest)) => summarize_pipeline(latest),
+            None => summarize_pipeline(&body),
+        },
         _ => summarize_issue(&body),
     })
 }
@@ -866,7 +939,9 @@ fn summarize_mr(mr: &Value) -> Value {
         "title": mr.get("title"),
         "state": mr.get("state"),
         "draft": mr.get("draft"),
+        "description": mr.get("description").and_then(Value::as_str).map(|value| value.chars().take(4000).collect::<String>()),
         "url": mr.get("web_url"),
+        "sha": mr.get("sha"),
         "sourceBranch": mr.get("source_branch"),
         "targetBranch": mr.get("target_branch"),
         "author": mr.get("author").and_then(|value| value.get("username")),
@@ -927,6 +1002,105 @@ mod tests {
         };
         assert!(config.project(&json!({"project":"group/app"})).is_ok());
         assert!(config.project(&json!({"project":"group/other"})).is_err());
+    }
+
+    /// The default project is for a call that names none. A name that cannot be read, or
+    /// two that disagree, is refused.
+    #[test]
+    fn the_default_project_stands_in_only_for_a_missing_name() {
+        let config = connection(json!({ "defaultProject": "acme/app" }));
+        for (args, project) in [
+            (json!({}), Some("acme/app")),
+            (
+                json!({"project": null, "projectId": null}),
+                Some("acme/app"),
+            ),
+            (json!({"project": 123}), Some("123")),
+            (json!({"projectId": "/acme/other/"}), Some("acme/other")),
+            (json!({"project": 123, "projectId": "123"}), Some("123")),
+            (json!({"repository": "acme/other"}), Some("acme/other")),
+            (json!({"project": 1, "projectId": 2}), None),
+            (json!({"project": ["acme/app"]}), None),
+            (json!({"project": -1}), None),
+            (json!({"project": ""}), None),
+        ] {
+            assert_eq!(config.project(&args).ok().as_deref(), project, "{args}");
+        }
+    }
+
+    /// A path and an id in the list are the same project only on the instance's word:
+    /// without it, only a caller that asks the instance next gets past.
+    #[test]
+    fn a_path_is_not_taken_for_an_id_in_the_list() {
+        let config = connection(json!({ "allowedProjects": ["42"] }));
+        let args = json!({"project": "acme/app"});
+        assert!(config.project(&args).is_err());
+        assert!(config.project_to_resolve(&args).is_ok());
+        assert!(config.allows(42, "acme/app") && !config.allows(43, "acme/app"));
+        let paths = connection(json!({ "allowedProjects": ["/Acme/App/"] }));
+        assert!(paths.project(&args).is_ok());
+        assert!(paths
+            .project_to_resolve(&json!({"project": "acme/x"}))
+            .is_err());
+    }
+
+    #[test]
+    fn a_draft_is_marked_once_in_the_title() {
+        for (args, title) in [
+            (json!({"title": "Fix"}), Some("Fix")),
+            (json!({"title": "Fix", "draft": false}), Some("Fix")),
+            (json!({"title": "Fix", "draft": null}), Some("Fix")),
+            (json!({"title": "Fix", "draft": true}), Some("Draft: Fix")),
+            (
+                json!({"title": "draft: Fix", "draft": true}),
+                Some("draft: Fix"),
+            ),
+            (
+                json!({"title": "[Draft] Fix", "draft": true}),
+                Some("[Draft] Fix"),
+            ),
+            (
+                json!({"title": "Drafting rules", "draft": true}),
+                Some("Draft: Drafting rules"),
+            ),
+            (json!({"title": "Fix", "draft": "yes"}), None),
+            (json!({"title": " ", "draft": true}), None),
+        ] {
+            assert_eq!(merge_request_title(&args).ok().as_deref(), title, "{args}");
+        }
+    }
+
+    /// What an agent needs to review a merge request and to merge exactly that commit.
+    #[test]
+    fn a_merge_request_shows_its_description_and_head_commit() {
+        let shown = summarize_mr(&json!({"iid": 7, "sha": "abc", "description": "é".repeat(5000)}));
+        assert_eq!(shown["sha"], "abc");
+        assert_eq!(shown["description"].as_str().unwrap().chars().count(), 4000);
+    }
+
+    /// No pipeline is an answer of its own, not a pipeline of nulls.
+    #[tokio::test]
+    async fn a_project_without_a_pipeline_says_so() {
+        let app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            match uri.query().unwrap_or("").contains("ref=main") {
+                true => axum::Json(json!([{"id": 9, "status": "success"}])),
+                false => axum::Json(json!([])),
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/v4", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let config = connection(json!({ "baseUrl": url }));
+        let http = crate::broker::local_http();
+        for (args, status) in [
+            (json!({"project": "group/app"}), "none"),
+            (json!({"project": "group/app", "ref": "main"}), "success"),
+        ] {
+            let answer = invoke(&http, &config, "pipelines.status", &args)
+                .await
+                .unwrap();
+            assert_eq!(answer["status"], status, "{answer}");
+        }
     }
 
     fn connection(config: Value) -> GitLabClientConfig {

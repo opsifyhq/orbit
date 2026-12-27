@@ -1,7 +1,7 @@
 # How ORBIT fits together
 
 ORBIT stores your agents, hands each run to a worker you control and checks every
-outside action against the agent's permission level. A person approves the actions that
+outside action against the agent's autonomy level. A person approves the actions that
 need it, and ORBIT keeps the history of every run. Read [Concepts](concepts.md) first: it
 shows the parts in one diagram and follows one run through them.
 

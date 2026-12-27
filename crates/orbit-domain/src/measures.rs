@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Where a task stands. Exactly one per task, derived by [`disposition`].
+/// Where a task stands. Exactly one per task.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, utoipa::ToSchema,
 )]
@@ -162,7 +162,7 @@ pub struct ExecutionFacts {
     pub failed: bool,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
-    /// `provider/model` when the platform chose the model. `None` when the harness
+    /// `provider/model` when the platform chose the model. `null` when the harness
     /// did: the platform does not know what ran.
     pub model: Option<String>,
 }
@@ -288,7 +288,7 @@ pub struct TaskMeasure {
     pub failed_executions: u32,
 
     /// From the first start to the end of the first attempt that left a change
-    /// request. `None`: no attempt has.
+    /// request. `null`: no attempt has.
     pub first_result_seconds: Option<i64>,
     /// From the first start to the end of the first attempt whose goal was reached.
     pub delivery_seconds: Option<i64>,
@@ -298,7 +298,7 @@ pub struct TaskMeasure {
     /// not work: nobody is known to have been busy.
     pub wait_seconds: i64,
     /// Time a person spent on the task. Not observed by the platform, so always
-    /// `None`; it is never derived from waiting.
+    /// `null`; it is never derived from waiting.
     pub active_human_seconds: Option<i64>,
 
     pub decisions_requested: u32,
@@ -315,7 +315,7 @@ pub struct TaskMeasure {
     pub rework: u32,
     /// The code host reported the change request open again after merged or closed.
     pub reopened: u32,
-    /// Commits a person added to the change. Not read from the code host: `None`.
+    /// Commits a person added to the change. Not read from the code host: `null`.
     pub corrective_edits: Option<u32>,
 
     pub input_tokens: i64,
@@ -369,7 +369,7 @@ pub struct Aggregate {
     pub rework: u32,
     pub reopened: u32,
     pub wait_seconds: i64,
-    /// The median of decisions a person made per accepted task. `None` without one.
+    /// The median of decisions a person made per accepted task. `null` without one.
     pub median_decisions_per_accepted_task: Option<f64>,
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -714,9 +714,9 @@ pub fn aggregate(tasks: &[TaskMeasure]) -> Aggregate {
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Segment {
-    /// `github`, `gitlab`, or `None` for tasks that name no code host.
+    /// `github`, `gitlab`, or `null` for tasks that name no code host.
     pub code_host: Option<String>,
-    /// The instance's origin. `None` when the task's records do not name one.
+    /// The instance's origin. `null` when the task's records do not name one.
     pub instance: Option<String>,
     pub aggregate: Aggregate,
 }

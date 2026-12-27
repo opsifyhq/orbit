@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -112,6 +112,20 @@ test('a bundle rewritten consistently passes on its own and fails against the ex
   const problems = await verify(dir, { expect });
   assert.equal(problems.length, 1);
   assert.match(problems[0], /this is not the bundle that was exported/);
+});
+
+test('a dry run of an import writes no file', async () => {
+  const { dir, manifest } = await fixtureBundle();
+  const cwd = mkdtempSync(path.join(tmpdir(), 'orbit-bundle-cwd-'));
+  const out = path.join(cwd, 'site.yaml');
+  writeFileSync(out, 'edited on site');
+  const script = fileURLToPath(new URL('./offline-bundle.mjs', import.meta.url));
+  const printed = execFileSync(process.execPath, [script, 'import', dir, '--registry', 'registry.site.example/orbit',
+    '--values-out', out, '--dry-run'], { cwd, encoding: 'utf8' });
+  assert.equal(readFileSync(out, 'utf8'), 'edited on site');
+  assert.deepEqual(readdirSync(cwd), ['site.yaml']);
+  assert.ok(printed.includes(siteValues(manifest, 'registry.site.example/orbit')), printed);
+  assert.doesNotMatch(printed, /Wrote/);
 });
 
 test('a changed, missing or added file is refused', async () => {

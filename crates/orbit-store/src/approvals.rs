@@ -53,12 +53,20 @@ impl Store {
             sqlx::query(
                 "UPDATE approvals SET status='expired',decided_at=clock_timestamp()
                 WHERE org_id=$1 AND execution_id=$2 AND status='pending'
-                AND requested_action->>'capability'=$3 AND requested_action->>'connector'=$4",
+                AND requested_action->>'capability'=$3 AND requested_action->>'connector'=$4
+                AND requested_action->'connectionId' IS NOT DISTINCT FROM $5->'connectionId'
+                AND requested_action#>'{proposal,repository}'
+                    IS NOT DISTINCT FROM $5#>'{proposal,repository}'
+                AND requested_action#>'{proposal,instance}'
+                    IS NOT DISTINCT FROM $5#>'{proposal,instance}'
+                AND requested_action#>'{proposal,repositoryId}'
+                    IS NOT DISTINCT FROM $5#>'{proposal,repositoryId}'",
             )
             .bind(org_id)
             .bind(execution_id)
             .bind(&proposal.git().operation)
             .bind(proposal.connector())
+            .bind(&requested_action)
             .execute(&mut *tx)
             .await?;
             let created = sqlx::query_as::<_, Approval>(
@@ -157,7 +165,16 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<ApprovalWithExecution>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, ApprovalWithExecution>(
+        // Each its own text, so that both are served by an index in the order they need.
+        let (with_status, order) = if status == Some("decided") {
+            (
+                "($2::text IS NOT NULL AND ap.status <> 'pending')",
+                "ap.decided_at DESC NULLS LAST, ",
+            )
+        } else {
+            ("($2::text IS NULL OR ap.status = $2)", "")
+        };
+        Ok(sqlx::query_as::<_, ApprovalWithExecution>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT ap.*, e.agent_name, e.status AS execution_status, e.agent_id, e.team_run_id,
                    e.input->>'task' AS task, e.trigger_source, e.requested_by,
@@ -168,19 +185,13 @@ impl Store {
             JOIN executions e ON e.id = ap.execution_id
             JOIN agents a ON a.id = e.agent_id
             WHERE ap.org_id = $1
-              AND ($2::text IS NULL OR ap.status = $2
-                   OR ($2 = 'decided' AND ap.status <> 'pending'))
+              AND {with_status}
               AND ($8::uuid IS NULL OR ap.execution_id = $8)
-              AND ($4::bool OR a.owner_user_id = $5
-                   OR CASE WHEN $7::bool AND a.owner_team_id IS NOT NULL
-                        THEN a.owner_team_id = ANY($6)
-                        ELSE a.visibility = 'org'
-                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($6)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $5 AND lm.role = 'lead') END)
-            ORDER BY CASE WHEN $2 = 'decided' THEN ap.decided_at END DESC NULLS LAST,
-                     ap.created_at DESC, ap.id DESC
+              AND {visible}
+            ORDER BY {order}ap.created_at DESC, ap.id DESC
             LIMIT $3
-            "#,
-        )
+            "#, visible = crate::access::visible("a", 4),
+        )))
         .bind(org_id)
         .bind(status)
         .bind(limit)

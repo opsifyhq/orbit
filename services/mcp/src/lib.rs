@@ -217,19 +217,31 @@ impl Server {
         if let Some(body) = &request.body {
             builder = builder.json(body);
         }
+        // Without a clear answer the run may have started, and the caller may not know the
+        // key when it was generated here. A 4xx started nothing.
+        let retry = match &request.idempotency_key {
+            Some(key) => format!(
+                ". It may have been started: to retry safely, call again with idempotencyKey {key}"
+            ),
+            None => String::new(),
+        };
         let response = builder
             .send()
             .await
-            .map_err(|error| anyhow!("ORBIT API request failed: {}", error.without_url()))?;
+            .map_err(|error| anyhow!("ORBIT API request failed: {}{retry}", error.without_url()))?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
-        if !status.is_success() {
+        if status.is_client_error() {
             return Err(anyhow!(api_error_message(status, &text)));
+        }
+        if !status.is_success() {
+            return Err(anyhow!("{}{retry}", api_error_message(status, &text)));
         }
         if text.trim().is_empty() {
             return Ok(json!({}));
         }
-        serde_json::from_str(&text).context("ORBIT API returned a response that is not JSON")
+        serde_json::from_str(&text)
+            .with_context(|| format!("ORBIT API returned a response that is not JSON{retry}"))
     }
 
     /// Serializes a tool result within the output cap. A page that does not fit is cut to
@@ -637,7 +649,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                           approval rules apply: actions that need approval wait for a human in ORBIT.",
             api: (Method::Post, "/api/v1/agents/{agent_id}/executions"),
             write: true,
-            idempotent: true,
+            idempotent: false,
             input_schema: || {
                 object_schema(
                     json!({
@@ -690,7 +702,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                           Returns the run and its first steps; poll team_runs_get. Autonomy and approval rules apply.",
             api: (Method::Post, "/api/v1/agent-teams/{team_id}/runs"),
             write: true,
-            idempotent: true,
+            idempotent: false,
             input_schema: || {
                 object_schema(
                     json!({
@@ -784,7 +796,8 @@ fn idempotency_schema() -> Value {
         "minLength": 1,
         "maxLength": 200,
         "description": "Key that makes a retry return the first run instead of starting another. \
-                        Generated when left out; it is returned in the result."
+                        Generated when left out; the result returns it, and so does an error after which \
+                        the run may have started."
     })
 }
 
@@ -922,6 +935,15 @@ mod tests {
             .find(|tool| tool["name"] == "executions_start")
             .unwrap();
         assert_eq!(start["annotations"]["readOnlyHint"], false);
+        // Without a key each start is a new run, so a repeat is not free.
+        for tool in &operator {
+            let name = tool["name"].as_str().unwrap();
+            assert_eq!(
+                tool["annotations"]["idempotentHint"],
+                !name.ends_with("_start"),
+                "{name}"
+            );
+        }
     }
 
     #[test]

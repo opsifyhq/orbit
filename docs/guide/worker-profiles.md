@@ -69,6 +69,9 @@ token for you, once. A line under the command says when the worker is online. Wi
 under **Start by hand** in the setup's menu. When a launch is refused, the reason stays
 at the top of the page with **Show command** beside it.
 
+Fixed variables of the setup (**Environment**) are not in the command, because it would show
+their values: a note names the ones you have to set yourself.
+
 The dialog shows only what fits the setup's target:
 
 | Target | Shown |
@@ -78,7 +81,8 @@ The dialog shows only what fits the setup's target:
 
 Opened from a setup, the dialog waits for you: **Show the command** issues one new worker token for the setup and shows it once.
 Workers that are already running keep theirs. Run the command on the machine that should
-do the work.
+do the work. Over the API, `POST /api/v1/worker-profiles/{id}/bootstrap` issues one token and
+returns all three.
 
 The command sets the address the worker calls (`ORBIT_API_URL`):
 
@@ -102,7 +106,7 @@ the cluster needs its own route to the API service.
 - **Logs** and **Stop** are on each running worker in the setup's card.
 - **Relaunch** restarts the workers of a setup after you change it.
 - **Launch history** lists launches that have ended, with the error when one failed.
-- A setup must be disabled before you can delete it.
+- A setup must be disabled before you can delete it, and its workers stopped.
 
 If a run stays Queued, see [A run stays Queued](troubleshooting.md#a-run-stays-queued).
 
@@ -138,8 +142,7 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `enabled` | Only enabled setups launch |
 
 Provider and model are chosen on the **agent or team**, not on the worker setup. Older
-setups may still contain a provider/model pair; it is ignored and migration `0070` clears
-those values. The harness auth secret remains a setup field.
+setups may still contain a provider/model pair; it is ignored. The harness auth secret remains a setup field.
 
 ### Replicas
 
@@ -148,7 +151,7 @@ default 1). The launcher renders that count on the Deployment and every pod take
 worker id from its own pod name, so replicas never replace one another's heartbeat. All
 pods share the launch token: stop or relaunch removes the Deployment and revokes the token
 for every replica. One failing pod does not end the launch while another replica is
-running; the launch fails only when no replica is healthy. The licence's `workers` limit
+running; the launch fails only when no replica is healthy. The license's `workers` limit
 counts each replica, not the launch. Single-execution Jobs always run one pod.
 Autoscaling (HPA/KEDA) is not built in yet.
 
@@ -234,13 +237,15 @@ with them in `details`, path `usedBy`); detach it first.
   "Start by hand", Export as YAML, enable or disable, and delete (a setup must be
   disabled first). Without a launcher the card has **Show command** in place of
   **Launch**. The card lists the workers running from the setup, each with **Logs**
-  and **Stop**, and says when its last launch failed. **Add a worker** creates a setup
+  and **Stop**, and says when its last launch failed. A worker you started by hand with the
+  setup is listed too, and a stopped worker leaves the card at once. **Add a worker** creates a setup
   from a harness and starts it; **Advanced setup** opens the
   worker editor; **Import** loads a setup from YAML. The editor has the sections Runtime
   (which includes the harness auth secret), Agents, Permissions, Variables, Resources
-  and Access control, and asks before you leave with unsaved changes. The access you choose
-  is saved right after the setup. If that is refused, the editor stays open, says so and
-  keeps your choice; saving again changes the same setup.
+  and Access control, and asks before you leave with unsaved changes. A new setup
+  is saved together with the access you choose, so when the access is refused nothing is
+  created. When you edit a setup, its access is saved after the other changes; if only the
+  access is refused, the editor stays open at **Access control** and keeps your choice.
 - **Launch history**: launches that have ended, with a "History" / "Archived" switch.
   Each launch shows its status and, when it failed, the error. **Launch again** starts a
   fresh one and **Logs** shows its container log. An ended (stopped or failed) launch
@@ -283,14 +288,8 @@ Launches that are old enough are archived automatically (see
 [Executions](executions.md#statuses-and-retention)). Creating, changing, launching and
 stopping setups, and archiving or deleting launches, needs `settings:write`. The API is
 `POST /api/v1/worker-launches/{id}/archive` and `DELETE /api/v1/worker-launches/{id}`;
-both refuse a launch that has not ended (409). An archived launch goes back to the
-history with `POST /api/v1/worker-launches/{id}/unarchive`, or **Restore** under Archived
-on the Workers page; **Archive all ended** there archives every ended launch in one go.
-
-On the Workers page a setup's row shows what is running from it: each active launch with
-its worker and heartbeat, and any worker started by hand with that setup. A stopped worker
-leaves the row at once. **Launch
-history** below lists the launches that have ended.
+both refuse a launch that has not ended (409). `POST
+/api/v1/worker-launches/{id}/unarchive` moves an archived launch back to the history.
 
 `GET /api/v1/worker-profiles/auth-secrets` returns the installer's allowlist (`patterns`)
 and the Secret names already bound to setups you can see (`inUse`). The editor uses it
@@ -305,21 +304,15 @@ to suggest a harness auth secret and to say which names are allowed.
   `worker_oom` (OOMKilled, with the memory limit), `worker_evicted` (node pressure or drain),
   `worker_exited` (non-zero exit), `worker_lost` (node/pod gone) or `worker_did_not_start`
   (image pull or container config error before the container ever ran; its waiting runs
-  keep their retry). A short startup grace (60 seconds) keeps a Kubernetes
-  `CreateContainerConfigError` from being terminal while the per-launch env Secret is
-  being created. When a launch becomes failed, ORBIT revokes its token and removes its
+  keep their retry). A startup grace (60 seconds, and up to two minutes while the
+  launch's own Secret is still being created) keeps a Kubernetes
+  `CreateContainerConfigError` from ending the launch. When a launch becomes failed, ORBIT revokes its token and removes its
   workload so a worker cannot keep running after its launch is failed. Exit code 137 alone is
   SIGKILL, not OOM. Every in-flight execution on that worker fails with the same reason,
   pod name, restart count, exit code and termination time; team runs are not retried
   automatically. Only executions that were still in flight are reported: one that finished
   first (for example with its own `succeeded` result) keeps its result. The API polls live
   launches every 15 seconds, so this happens even when nobody has the Workers page open
-
-The setup can also generate copy-paste Docker/Compose/Kubernetes bootstrap output with a
-scoped token (`POST /api/v1/worker-profiles/{id}/bootstrap`, which always returns all
-three). Generating it (the explicit **Show the command** button in the dialog) issues one
-new token for the setup; workers that are already running keep theirs. See
-[Start a worker by hand](#start-a-worker-by-hand).
 
 ### Tokens
 
@@ -363,8 +356,9 @@ setup can add more from a small catalog of pinned, checksum-verified tools
 - **How they arrive.** The launcher copies the selected tools from the
   `orbit-worker-tools` image into a volume mounted read-only at `/opt/orbit/bin`, first
   on `PATH`. On Kubernetes an init container does the copy; on Docker a one-shot
-  container fills a shared volume per tool set (label `orbit.worker-tools`, safe to remove
-  with `docker volume prune` when no worker uses it). The per-execution Docker driver
+  container fills a shared volume per tool set (label `orbit.worker-tools=true`). When no
+  worker uses it, `docker volume prune --all --filter label=orbit.worker-tools=true` removes
+  it. The per-execution Docker driver
   mounts the same volume. Nothing is installed at runtime and the worker stays non-root.
 - **Workers you start yourself** do not get them: the bootstrap notes give the copy step,
   or build the tools into your own image.

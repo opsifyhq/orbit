@@ -98,8 +98,10 @@ numbers that sit in columns or update in place.
 | `SkillPicker` | `skill-picker.tsx` | Choosing skills: fixed-height scrolling list, search past six items, an "All / Selected" filter, descriptions cleaned and clamped to two lines |
 | `Skeleton` | `ui/skeleton.tsx` | Loading placeholder shaped like what will appear |
 | `SectionRail`, `SectionPills`, `SectionCard` | `ui/section-nav.tsx` | The frame of a long editor (see **Long editors**): the desktop section list with current values, the phone step pills, and the section card with Back / Next. Every Studio uses these; do not copy them. `SectionCard keepMounted` hides a section instead of unmounting it, for one whose own state Save still reads (the sharing fields) |
+| `useFormSection`, `FormSections`, `FormSection` | `ui/form-section.tsx` | The state of a long editor: the open section, its URL hash, and the focus after a move (the invalid field first, else the first control). `FormSection` draws one section of the form around it |
 | `LoadFailure` | `load-failure.tsx` | The object a page is about did not load: "not found" only for a 404, "no access" for a 403, and Retry for anything else. Render it only while there is no data at all (`if (!query.data)`), never on `query.isError`: a failed background refetch must not replace a page or a half-filled form |
 | `LoadError` | `ui/load-error.tsx` | A list or section did not load: the title says what, the text says why, and "Try again" refetches. Most list pages use it, so the retry is in the same place. Show it for `query.isLoadingError`, never for `query.isError`: a list that is on screen stays there |
+| `LoadedChoices` | `ui/load-error.tsx` | Around the choices of a picker in a form: "Loading …" or `LoadError` until there is a list, so "none yet" is only said when it is true |
 | `StaleNotice` | `ui/load-error.tsx` | Above a list that could not be read again: the rows stay, and it says that they may be out of date, why, and offers "Try again". It shows itself only for `query.isRefetchError` |
 
 ## Patterns
@@ -206,7 +208,7 @@ names via `brandName()`; server identifiers via `humanizeIdentifier()` (never pr
 
 | Say | Not |
 |---|---|
-| execution (noun), run (verb, button) | work, job, "in flight" |
+| execution (titles, labels and the ID), run (verb, button, and the noun in a sentence) | work, job, "in flight" |
 | harness | runtime, engine |
 | worker setup | worker profile, bootstrap spec |
 | worker variables, variable set | environment, environment mapping |

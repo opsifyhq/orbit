@@ -26,6 +26,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { randomId } from "@/lib/browser";
 import { unwrap, useAgent, useDefaultHarness, useHarnesses } from "@/lib/queries";
+import { resumableSession } from "@/lib/run-controls";
 import { startWorkerFor } from "@/lib/start-worker";
 import { concurrencyRefusal, effectiveHarness, liveWorkerCount, type StartRefusal } from "@/lib/worker-readiness";
 import { errorMessage } from "@orbit/api-client";
@@ -157,7 +158,7 @@ export function RunAgentDialog({
             idempotencyKey,
             // A follow-up names the harness it continues on, even when that is the default today.
             harness: harness || (harnessChoice === null ? continues?.harness : undefined) || undefined,
-            sessionRef: sessionRef || undefined,
+            sessionRef: resumableSession(sessionRef, continues?.harness, runHarness),
             continues: continues?.id,
           },
           headers: { "idempotency-key": idempotencyKey },

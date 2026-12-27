@@ -420,7 +420,7 @@ impl Store {
         limit: i64,
     ) -> StoreResult<Vec<WorkItem>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, WorkItem>(
+        Ok(sqlx::query_as::<_, WorkItem>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT w.* FROM work_items w
             LEFT JOIN responsibilities d ON d.org_id = w.org_id AND d.id = w.responsibility_id
@@ -433,16 +433,13 @@ impl Store {
                    OR (o.answers AND t.id IS NULL)
                    OR ((o.answers OR NOT $5::bool)
                        AND (w.queue_item_id IS NULL
-                            OR t.owner_user_id = $3
-                            OR CASE WHEN $5::bool AND t.owner_team_id IS NOT NULL
-                                 THEN t.owner_team_id = ANY($4)
-                                 ELSE t.visibility = 'org'
-                                      OR (t.visibility = 'team' AND t.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)))
+                            OR {visible})))
               AND ($6::text IS NULL OR w.state = $6)
               AND ($7::uuid IS NULL OR w.responsibility_id = $7)
             ORDER BY w.created_at DESC, w.id DESC LIMIT $8
             "#,
-        )
+            visible = crate::access::visible("t", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)
@@ -942,21 +939,30 @@ impl Store {
     /// every replica.
     pub async fn recover_work(&self, org: Option<Uuid>) -> StoreResult<(u64, u64)> {
         Ok((
-            self.recover_lost_work(org).await?,
+            self.recover_lost_work(org, Some(&[])).await?,
             self.queue_due_work(org).await?,
         ))
     }
 
-    /// Take back work whose holder's lease ran out.
-    pub async fn recover_lost_work(&self, org: Option<Uuid>) -> StoreResult<u64> {
+    /// Take back work whose holder's lease ran out. Of the attempts that started a run,
+    /// not those in `except`, and none for `None`: the caller could not follow them.
+    pub async fn recover_lost_work(
+        &self,
+        org: Option<Uuid>,
+        except: Option<&[Uuid]>,
+    ) -> StoreResult<u64> {
         let mut tx = self.pool.begin().await?;
         let expired = sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
              WHERE state = 'active' AND lease_until < now() AND ($1::uuid IS NULL OR org_id = $1) \
                AND queue_item_id IS NULL \
+               AND (id <> ALL($2) OR NOT EXISTS (SELECT 1 FROM work_attempts a \
+                    WHERE a.work_id = work_items.id AND a.result IS NULL \
+                      AND a.started_at IS NOT NULL)) \
              ORDER BY lease_until LIMIT 200 FOR UPDATE SKIP LOCKED",
         )
         .bind(org)
+        .bind(except)
         .fetch_all(&mut *tx)
         .await?;
         let lost = expired.len() as u64;

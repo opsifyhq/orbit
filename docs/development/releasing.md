@@ -77,8 +77,8 @@ helm lint deploy/helm/orbit
 helm template orbit deploy/helm/orbit -n orbit --set auth.acknowledgeInsecureDev=true >/dev/null
 ```
 
-For the harness images, `scripts/build-images.sh` builds every image; the harness images
-extend the base worker image, so build the base first.
+For the harness images, `scripts/build-images.sh` builds every image, the base worker image
+before the harness images that extend it.
 
 ## 3. Tag and push
 
@@ -154,7 +154,8 @@ KUBE_CONTEXT=your-cluster NAMESPACE=orbit TAG=X.Y.Z \
 
 `scripts/deploy.sh` is a helper for a development cluster you name, not a production
 installer. With the chart's default values it sets `platform.environment=development`,
-`auth.acknowledgeInsecureDev=true` and hostpath storage classes; it sets
+`auth.acknowledgeInsecureDev=true` and the storage class `hostpath`
+([other clusters](deployment.md#scriptsdeploysh-is-a-development-helper)); it sets
 `platform.corsOrigins` / `platform.publicBaseUrl` from `INGRESS_SCHEME` and the ingress
 host, and reuses fixed-worker tokens already in the release Secret without enabling a
 worker. For a
@@ -184,7 +185,8 @@ Policy:
 - protect `latest` and `main`
 - delete non-protected versions older than **7 days**
 - keep SHA-only versions for **30 days**
-- delete Actions/build-cache artifacts older than **14 days**
+- delete Actions artifacts older than **14 days** (not the build cache)
+- keep untagged versions
 - never delete a package version that still carries a protected tag
 
 Manual dry-run:

@@ -300,6 +300,7 @@ pub async fn update_agent(
 ) -> Result<Json<AgentDetail>, ApiError> {
     auth.require(Permission::AgentsWrite)?;
     let existing = require_agent_manage(&state, &auth, agent_id).await?;
+    crate::patch::refuse_stale(body.expected_updated_at, existing.updated_at, "agent")?;
     if let Some(definition) = &body.definition {
         check_agent_definition(&state, &auth, definition).await?;
         let agent = state.store.get_agent(auth.org_id, agent_id).await?;
@@ -372,6 +373,30 @@ pub async fn update_agent(
                 orbit_domain::ValidationIssue::new("name", "name must not be empty"),
             ]));
         }
+        // The rules a full definition is saved under.
+        let mut issues: Vec<orbit_domain::ValidationIssue> = name
+            .and_then(|name| orbit_domain::name_length_issue("name", name))
+            .into_iter()
+            .collect();
+        if (body.description.as_deref()).is_some_and(|text| text.chars().count() > 2000) {
+            issues.push(orbit_domain::ValidationIssue::new(
+                "description",
+                "description must be <= 2000 characters",
+            ));
+        }
+        let labels = body.labels.as_ref().filter(|labels| !labels.is_null());
+        if labels.is_some_and(|labels| {
+            serde_json::from_value::<std::collections::BTreeMap<String, String>>(labels.clone())
+                .is_err()
+        }) {
+            issues.push(orbit_domain::ValidationIssue::new(
+                "labels",
+                "labels must be an object of text values",
+            ));
+        }
+        if !issues.is_empty() {
+            return Err(ApiError::validation(issues));
+        }
         state
             .store
             .update_agent_metadata(
@@ -379,7 +404,7 @@ pub async fn update_agent(
                 agent_id,
                 name,
                 body.description.as_deref(),
-                body.labels.as_ref(),
+                labels,
             )
             .await?;
         audit::record(

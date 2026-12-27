@@ -59,7 +59,8 @@ binding needs a unique `alias`; tool names carry it (`kubernetes_prod_pods_list`
 connections; each helper sees its own bindings and shared team connections, and ORBIT tells
 OpenCode to deny every other connector tool in that execution. A team-wide connection cannot reuse
 a connector type an agent already binds. Without the opt-in, a helper agent that binds
-connectors is refused instead of silently ignoring them (#982, ADR 0033).
+connectors is refused instead of silently ignoring them
+([ADR 0033](../decisions/0033-native-subagent-connector-bindings.md)).
 
 > **Warning:** do not rely on this split alone to keep a helper away from a sensitive
 > connection. It has not been verified with the OpenCode version in the worker images
@@ -83,7 +84,8 @@ edited.
   count as a failure, so the schedule stays on.
 - The scheduler evaluates the team owner's current access to the team, its step agents,
   connections and providers before starting the run.
-- Team triggers are schedule-only today. Webhook and event delivery is a separate slice.
+- Agent teams start by hand, from their work source or on a schedule. Webhooks and events
+  do not start them.
 - Trigger rows are managed with the team definition: removing a schedule and saving the
   team removes it.
 
@@ -135,10 +137,10 @@ tool server that carries connector tools. The tool offers exactly the step's out
 so a label cannot be misspelled, and the first report stands. A report through the
 tool wins over a line in the answer. This path is tested against the worker's broker
 and the API, and a real OpenCode 2.4.2 agent has reported through the tool with three
-models (#610, see `docs/architecture/runtime-contract.md`). That run used a stand-in
+models (see [the runtime contract](../architecture/runtime-contract.md)). That run used a stand-in
 control plane, not a whole team run. A real Pi or Claude Code agent has not been
 recorded yet, so keep the line for those. The run page's API shows how each
-outcome was obtained (`reportedVia`: `tool` or `text`). A report only chooses the next
+outcome was obtained (`reportedVia`: `tool`, `text`, or `operator` when a person chose it). A report only chooses the next
 step. It is the agent's statement and never proof that a change was delivered; that is
 decided by the delivery result of the run.
 
@@ -322,7 +324,7 @@ Limits to know:
 - **A record without a project is skipped.** If GitLab returns an issue that does not
   name its project, it is left alone and the poll note counts it.
 - **Tested mostly against a stand-in.** The behaviour above is tested with the real
-  dispatcher and PostgreSQL against a stand-in for the GitLab API (#699). Paging and
+  dispatcher and PostgreSQL against a stand-in for the GitLab API. Paging and
   competing claims were also seen once against a live GitLab CE 19.6.4
   ([record](../development/provider-conformance.md#live-project-qualification-762-701)).
 
@@ -380,7 +382,7 @@ step and, for native teams, to the primary and all subagents.
 A native team that follows its agents runs at the first agent's autonomy. A helper whose
 own autonomy is stricter keeps it: every call it makes, with its own tools and with
 connector tools, is decided with the stricter of its own level and approval mode and the
-first agent's (#1023). Under a first agent at level 4, a helper at level 1 cannot write
+first agent's. Under a first agent at level 4, a helper at level 1 cannot write
 and a helper at level 3 waits for an approval. A helper never gets more than the first
 agent, and a helper cannot start a helper. To let a stricter helper do more, raise that
 agent's own level or give the team a fixed level, which is recorded as an elevation as
@@ -495,7 +497,7 @@ credential out of the agent's reach. A worker says so itself, after looking for 
 token in its environment and for a netrc file, stored Git credentials, an SSH key or
 a `gh` or `glab` login in its home directory. A worker that found one, an older
 worker, a worker that keeps long-running harness instances
-(`ORBIT_WORKER_INSTANCES`), and a worker whose profile gives `gh` or `glab` a token
+(`ORBIT_WORKER_INSTANCES`), and a worker whose setup gives `gh` or `glab` a token
 do not take the work;
 it stays queued and the run says why. Workers started from the worker images with no
 extra credentials qualify. A worker run by hand from a developer's home directory
@@ -546,12 +548,12 @@ does not claim a verified completion on GitLab, except for
 is closed as failed. Look at the issue, the branch and its merge requests yourself. Such a
 run is never started again automatically: once it wrote, its item is held, and Run, Retry
 and Requeue are refused until you resolve or close the attempt; see
-[Recover a queue item](#recover-a-queue-item). Upgrade the API and the workers together:
-an older worker writes without these records.
+[Recover a queue item](#recover-a-queue-item).
 
-Upgrade the API first, then replace the workers. A worker from an older build is
-refused work under a completion policy when the newer one tests more than it did
-(since the keychain test, #703): such runs stay queued, nothing fails, and the first
+After an upgrade of the API, replace the workers right away
+([Upgrade](../development/backup-and-upgrade.md#upgrade)). An older worker writes without
+these records. A worker from an older build is refused work under a completion policy when
+the newer one tests more than it did: such runs stay queued, nothing fails, and the first
 worker of the new build takes them. Meanwhile the queued run says that the online
 workers were built before this ORBIT version, and the Readiness card tells you which
 worker to replace.
@@ -644,14 +646,3 @@ record") can only be closed: ORBIT does not know what to look for.
 Over the API: `GET /api/v1/agent-teams/{team_id}/queue/{item_id}/recovery`,
 `POST …/recovery/refresh` and `POST …/recovery/resolve` with
 `{"kind": "reconciled" | "absence" | "closed", "reason": "…"}`.
-
-Run `./scripts/review/test.sh` after the [browser test setup](../development/ui-test-plan.md).
-The recovery pass starts queue items through the API with retry capacity, uses a
-local Git HTTP remote and counts PR requests. It drops a response after recording
-creation and ages the lost worker heartbeat to trigger normal reconciliation.
-The hold pass runs policy items in a checkout with a real required check, loses an
-answer or a request, and recovers in the browser and through the API.
-`scripts/review/gitlab-recovery.cjs` does the same against a GitLab stand-in: a lost
-merge request answer, a partly readable project, an API restart, two operators, a
-closure and a verified absence.
-The live label poll and a real GitHub write still need separate verification.

@@ -428,13 +428,17 @@ pub(crate) async fn sync_reconciled(
         .await?
         .and_then(|definition| definition.work_source)
         .filter(|source| {
-            source.provider == "github" && source.enabled && source.connection_id.is_some()
+            matches!(source.provider.as_str(), "github" | "gitlab")
+                && source.enabled
+                && source.connection_id.is_some()
         });
     let Some(source) = source else {
         return Ok(());
     };
     let links: Vec<String> = pull
-        .map(|number| format!("Pull request #{number}"))
+        .map(|number| {
+            orbit_contracts::issue_sync::change_request_line(source.provider == "gitlab", number)
+        })
         .into_iter()
         .collect();
     let comment = success_comment(&links);
@@ -475,7 +479,12 @@ async fn close_decided(
         // Only the verified pull request is linked, never a URL from agent output.
         let links: Vec<String> = decided
             .pull
-            .map(|number| format!("Pull request #{number}"))
+            .map(|number| {
+                orbit_contracts::issue_sync::change_request_line(
+                    connector.source.provider == "gitlab",
+                    number,
+                )
+            })
             .into_iter()
             .collect();
         match apply_outcome(state, run.id, connector, item, outcome, &links).await {
@@ -682,9 +691,8 @@ async fn apply_outcome(
     ensure_target_allowed(connector, &target)?;
     let project = (connector.source.provider == "gitlab").then_some(target.as_str());
     let current = current_labels(connector, &target, number, project).await?;
-    if outcome == "done" && current.contains(&connector.source.done_label) {
-        return Ok(());
-    }
+    // A done label may be another team's: what this one still has to write is decided by
+    // the label difference and the recorded comment.
     let change = outcome_label_change(&connector.source, &current, outcome);
     if outcome != "done" {
         return write_outcome_labels(connector, &target, number, &change).await;

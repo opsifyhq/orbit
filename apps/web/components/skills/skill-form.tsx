@@ -1,7 +1,7 @@
 "use client";
 
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { FilePlus2, FileText, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -17,11 +17,10 @@ import {
   type ResourceAccessHandle,
   type ResourceSubmit,
 } from "@/components/resource-access-fields";
+import { FormSection, FormSections, useFormSection } from "@/components/ui/form-section";
 import {
-  SectionCard,
   SectionPills,
   SectionRail,
-  sectionNeighbours,
   type NavSection,
 } from "@/components/ui/section-nav";
 import { Button } from "@/components/ui/button";
@@ -119,48 +118,6 @@ const sizeLabel = (text: string) => {
   const bytes = new TextEncoder().encode(text).length;
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
 };
-
-/**
- * The sections this form has. Access control is left out when the license leaves nothing
- * to choose in it; the last section then says who can see the item (phones).
- */
-const SectionOrderContext = createContext<{ order: SectionId[]; accessNote: boolean }>({
-  order: SECTION_ORDER,
-  accessNote: false,
-});
-
-function FormSection({
-  id,
-  active,
-  go,
-  description,
-  keepMounted,
-  children,
-}: {
-  id: SectionId;
-  active: SectionId;
-  go: (id: SectionId) => void;
-  description: string;
-  /** Hide instead of unmounting, for a section whose own state Save still reads. */
-  keepMounted?: boolean;
-  children: ReactNode;
-}) {
-  const { order, accessNote } = useContext(SectionOrderContext);
-  return (
-    <SectionCard
-      id={id}
-      active={active}
-      title={SECTION_TITLES[id]}
-      description={description}
-      onGo={go}
-      keepMounted={keepMounted}
-      {...sectionNeighbours(order, SECTION_TITLES, id)}
-    >
-      {children}
-      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
-    </SectionCard>
-  );
-}
 
 /** Read an uploaded file as UTF-8 text; null when it is binary. */
 async function readText(file: File): Promise<string | null> {
@@ -301,14 +258,16 @@ export function SkillForm({
 
   const [showIssues, setShowIssues] = useState(false);
   useEffect(() => {
-    if (serverIssues.length) setShowIssues(true);
+    if (!serverIssues.length) return;
+    setShowIssues(true);
+    go(issues[0].section);
+    // Keyed on the server answer alone: only a new one opens a section.
   }, [serverIssues]);
   const nameError = showIssues && nameProblem ? nameProblem : undefined;
   const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
 
   // ------------------------------------------------------------------ sections
-  const [active, setActive] = useState<SectionId>("identity");
-  const [focusRequest, setFocusRequest] = useState(0);
+  const { active, setActive, go } = useFormSection<SectionId>("identity", sectionFromHash);
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the skill.
   const access = useAccessControlAvailable();
@@ -317,26 +276,6 @@ export function SkillForm({
   useEffect(() => {
     if ((accessNote || proposalOnly) && active === "access-control") setActive(SECTION_ORDER[0]);
   }, [accessNote, proposalOnly, active]);
-  useEffect(() => {
-    const sync = () => {
-      const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
-      if (fromHash) setActive(fromHash);
-    };
-    sync();
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
-    node?.scrollIntoView({ block: "start" });
-    node?.querySelector<HTMLElement>("input:not([type=hidden]):not(:disabled), textarea, select")?.focus({ preventScroll: true });
-  }, [focusRequest, active]);
-  function go(id: SectionId) {
-    setActive(id);
-    setFocusRequest((count) => count + 1);
-    window.history.replaceState(null, "", `#${id}`);
-  }
 
   async function submit(target: ResourceSubmit<SkillInput> = onSubmit) {
     const local = issues.filter((issue) => !serverIssues.some((server) => server.message === issue.message));
@@ -421,7 +360,7 @@ export function SkillForm({
     ) : null;
 
   return (
-    <SectionOrderContext.Provider value={{ order, accessNote }}>
+    <FormSections active={active} go={go} order={order} titles={SECTION_TITLES} accessNote={accessNote}>
     <div className="pb-24 lg:pb-0">
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
       <SectionPills label="Skill sections" sections={navSections} active={active} onGo={go} className="mb-4" />
@@ -447,7 +386,7 @@ export function SkillForm({
         </aside>
 
         <div className="min-w-0 max-w-3xl space-y-5">
-          <FormSection id="identity" active={active} go={go} description="How people and agents recognize the skill.">
+          <FormSection id="identity" description="How people and agents recognize the skill.">
             {sectionIssues("identity")}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Name" htmlFor="skill-name" hint="Shown in lists and pickers." error={nameError}>
@@ -523,8 +462,6 @@ export function SkillForm({
 
           <FormSection
             id="instructions"
-            active={active}
-            go={go}
             description="The body of SKILL.md: what the agent follows once it loads the skill. Name and description are added for you."
           >
             {sectionIssues("instructions")}
@@ -579,8 +516,6 @@ export function SkillForm({
 
           <FormSection
             id="files"
-            active={active}
-            go={go}
             description="Scripts, templates and references copied next to SKILL.md. Text files only."
           >
             {sectionIssues("files")}
@@ -671,8 +606,6 @@ export function SkillForm({
 
           <FormSection
             id="tools"
-            active={active}
-            go={go}
             description="Command-line tools the instructions or scripts run. Only a worker that has every one of them takes a run that uses this skill."
           >
             {sectionIssues("tools")}
@@ -692,8 +625,6 @@ export function SkillForm({
           {access.available && !proposalOnly ? (
             <FormSection
               id="access-control"
-              active={active}
-              go={go}
               keepMounted
               description="Who can see this skill and attach it to agents. Saved together with the skill."
             >
@@ -724,6 +655,6 @@ export function SkillForm({
         </div>
       </div>
     </div>
-    </SectionOrderContext.Provider>
+    </FormSections>
   );
 }

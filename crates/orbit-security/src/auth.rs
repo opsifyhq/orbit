@@ -310,7 +310,11 @@ pub fn env_bool(key: &str, default: bool) -> Result<bool, SecurityError> {
 /// refused too: older releases read it as `false`, so keeping the default would turn
 /// `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS=` into anonymous access and `ORBIT_ALLOW_API_TOKENS=`
 /// back into accepting API tokens.
-fn parse_env_bool(key: &str, value: Option<&str>, default: bool) -> Result<bool, SecurityError> {
+pub(crate) fn parse_env_bool(
+    key: &str,
+    value: Option<&str>,
+    default: bool,
+) -> Result<bool, SecurityError> {
     let Some(value) = value.map(str::trim) else {
         return Ok(default);
     };
@@ -443,20 +447,19 @@ struct JwksCache {
     last_attempt: Option<Instant>,
 }
 
-enum KeySource {
-    Jwks {
-        url: String,
-        client: reqwest::Client,
-        /// Never held across a fetch.
-        cache: Arc<tokio::sync::Mutex<JwksCache>>,
-        /// Held during a fetch, so requests that have to wait for one share it.
-        refresh: Arc<tokio::sync::Mutex<()>>,
-        /// How long a fetched key set is considered fresh.
-        ttl: Duration,
-        /// Minimum time between two fetches, whatever the reason (expiry, unknown `kid`,
-        /// previous failure), so unauthenticated bad tokens cannot drive traffic to the IdP.
-        min_refresh: Duration,
-    },
+/// Where the signing keys come from: the key set at the provider's JWKS address.
+struct KeySource {
+    url: String,
+    client: reqwest::Client,
+    /// Never held across a fetch.
+    cache: Arc<tokio::sync::Mutex<JwksCache>>,
+    /// Held during a fetch, so requests that have to wait for one share it.
+    refresh: Arc<tokio::sync::Mutex<()>>,
+    /// How long a fetched key set is considered fresh.
+    ttl: Duration,
+    /// Minimum time between two fetches, whatever the reason (expiry, unknown `kid`,
+    /// previous failure), so unauthenticated bad tokens cannot drive traffic to the IdP.
+    min_refresh: Duration,
 }
 
 const JWKS_TTL: Duration = Duration::from_secs(600);
@@ -502,7 +505,7 @@ impl JwtValidator {
             role_claim: config.role_claim.clone(),
             email_claim: config.email_claim.clone(),
             clock_skew: config.clock_skew_seconds,
-            keys: KeySource::Jwks {
+            keys: KeySource {
                 url: config.jwks_url.clone(),
                 client,
                 cache: Arc::default(),
@@ -525,6 +528,7 @@ impl JwtValidator {
         validation.set_audience(&[self.audience.as_str()]);
         validation.leeway = self.clock_skew;
         validation.validate_exp = true;
+        validation.validate_nbf = true;
         // The library checks an `aud` that is there and passes a token without one.
         validation.set_required_spec_claims(&["exp", "iss", "aud"]);
 
@@ -534,6 +538,7 @@ impl JwtValidator {
         let groups = claim_values(claims.extra.get(&self.role_claim));
         let email = match self.email_claim.as_str() {
             "email" => claims.email.clone(),
+            "sub" => Some(claims.sub.clone()),
             "name" => claims.name.clone(),
             "preferred_username" => claims.preferred_username.clone(),
             other => claim_values(claims.extra.get(other)).into_iter().next(),
@@ -559,69 +564,64 @@ impl JwtValidator {
         &self,
         header: &jsonwebtoken::Header,
     ) -> Result<DecodingKey, SecurityError> {
-        match &self.keys {
-            KeySource::Jwks {
-                url,
-                client,
-                cache,
-                refresh,
-                ttl,
-                min_refresh,
-            } => {
-                let kid = header.kid.clone().ok_or(SecurityError::Unauthorized)?;
-                let lookup = |cache: &JwksCache| {
-                    cache
-                        .set
-                        .as_ref()
-                        .and_then(|set| set.find(&kid))
-                        .and_then(|jwk| DecodingKey::from_jwk(jwk).ok())
-                };
-                let is_fresh =
-                    |cache: &JwksCache| cache.fetched.is_some_and(|at| at.elapsed() < *ttl);
-                // Expired cache or unknown `kid`: refresh, but never more often than
-                // `min_refresh`, so a stream of bad tokens is not a stream of IdP requests.
-                let may_refresh = |cache: &JwksCache| {
-                    cache
-                        .last_attempt
-                        .is_none_or(|at| at.elapsed() >= *min_refresh)
-                };
-                {
-                    let mut guard = cache.lock().await;
-                    // After a longer silence the key set can be out of date: wait for a new one.
-                    let in_use = guard.last_attempt.is_some_and(|at| at.elapsed() < *ttl * 2);
-                    if let Some(key) = lookup(&guard).filter(|_| is_fresh(&guard) || in_use) {
-                        if !is_fresh(&guard) && may_refresh(&guard) {
-                            if let Ok(turn) = refresh.clone().try_lock_owned() {
-                                guard.last_attempt = Some(Instant::now());
-                                let (url, client, cache) =
-                                    (url.clone(), client.clone(), cache.clone());
-                                tokio::spawn(async move {
-                                    let _turn = turn;
-                                    refresh_jwks(&client, &url, &cache).await;
-                                });
-                            }
-                        }
-                        return Ok(key);
+        let KeySource {
+            url,
+            client,
+            cache,
+            refresh,
+            ttl,
+            min_refresh,
+        } = &self.keys;
+        let kid = header.kid.clone().ok_or(SecurityError::Unauthorized)?;
+        let lookup = |cache: &JwksCache| {
+            cache
+                .set
+                .as_ref()
+                .and_then(|set| set.find(&kid))
+                .and_then(|jwk| DecodingKey::from_jwk(jwk).ok())
+        };
+        let is_fresh = |cache: &JwksCache| cache.fetched.is_some_and(|at| at.elapsed() < *ttl);
+        // Expired cache or unknown `kid`: refresh, but never more often than
+        // `min_refresh`, so a stream of bad tokens is not a stream of IdP requests.
+        let may_refresh = |cache: &JwksCache| {
+            cache
+                .last_attempt
+                .is_none_or(|at| at.elapsed() >= *min_refresh)
+        };
+        {
+            let mut guard = cache.lock().await;
+            // After a longer silence the key set can be out of date: wait for a new one.
+            let in_use = guard.last_attempt.is_some_and(|at| at.elapsed() < *ttl * 2);
+            if let Some(key) = lookup(&guard).filter(|_| is_fresh(&guard) || in_use) {
+                if !is_fresh(&guard) && may_refresh(&guard) {
+                    if let Ok(turn) = refresh.clone().try_lock_owned() {
+                        guard.last_attempt = Some(Instant::now());
+                        let (url, client, cache) = (url.clone(), client.clone(), cache.clone());
+                        tokio::spawn(async move {
+                            let _turn = turn;
+                            refresh_jwks(&client, &url, &cache).await;
+                        });
                     }
                 }
-                let _turn = refresh.lock().await;
-                let mut guard = cache.lock().await;
-                let known = is_fresh(&guard) && lookup(&guard).is_some();
-                if !known && may_refresh(&guard) {
-                    guard.last_attempt = Some(Instant::now());
-                    drop(guard);
-                    refresh_jwks(client, url, cache).await;
-                    guard = cache.lock().await;
-                }
-                // Also covers a failed refresh: keep serving whatever copy is cached.
-                match lookup(&guard) {
-                    Some(key) => Ok(key),
-                    None if guard.set.is_none() => Err(SecurityError::Unavailable(
-                        "JWKS endpoint unreachable".into(),
-                    )),
-                    None => Err(SecurityError::Unauthorized),
-                }
+                return Ok(key);
             }
+        }
+        let _turn = refresh.lock().await;
+        let mut guard = cache.lock().await;
+        let known = is_fresh(&guard) && lookup(&guard).is_some();
+        if !known && may_refresh(&guard) {
+            guard.last_attempt = Some(Instant::now());
+            drop(guard);
+            refresh_jwks(client, url, cache).await;
+            guard = cache.lock().await;
+        }
+        // Also covers a failed refresh: keep serving whatever copy is cached.
+        match lookup(&guard) {
+            Some(key) => Ok(key),
+            None if guard.set.is_none() => Err(SecurityError::Unavailable(
+                "JWKS endpoint unreachable".into(),
+            )),
+            None => Err(SecurityError::Unauthorized),
         }
     }
 }
@@ -652,12 +652,16 @@ pub fn hash_api_token(token: &str) -> String {
 
 /// Generate `(plaintext, hash)`. The plaintext is shown to the user exactly once.
 pub fn generate_api_token() -> (String, String) {
+    generate_token("orbit_sk_")
+}
+
+fn generate_token(kind: &str) -> (String, String) {
     use base64::Engine;
     use rand_core::RngCore;
     let mut bytes = [0u8; 32];
     rand_core::OsRng.fill_bytes(&mut bytes);
     let token = format!(
-        "orbit_sk_{}",
+        "{kind}{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
     );
     let hash = hash_api_token(&token);
@@ -685,27 +689,16 @@ impl std::fmt::Debug for IssuedApiToken {
 }
 
 pub fn issue_api_token() -> IssuedApiToken {
-    let (token, hash) = generate_api_token();
-    let prefix = token.chars().take(16).collect();
-    IssuedApiToken {
-        token,
-        hash,
-        prefix,
-    }
+    issued(generate_api_token())
 }
 
 /// Worker tokens are separate from user API tokens so the API can reject them on
 /// control-plane routes and accept them only on the worker surface.
 pub fn issue_worker_token() -> IssuedApiToken {
-    use base64::Engine;
-    use rand_core::RngCore;
-    let mut bytes = [0u8; 32];
-    rand_core::OsRng.fill_bytes(&mut bytes);
-    let token = format!(
-        "orbit_wk_{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-    );
-    let hash = hash_api_token(&token);
+    issued(generate_token("orbit_wk_"))
+}
+
+fn issued((token, hash): (String, String)) -> IssuedApiToken {
     let prefix = token.chars().take(16).collect();
     IssuedApiToken {
         token,
@@ -1157,6 +1150,30 @@ WS9k6Wf6/M0mbsQAfczPYGX0+Ofd1LGL0tl6fNlMOAG0kkzkidGuF/LbTqr6p/1J
                 "name {name:?}, verified {verified}"
             );
         }
+    }
+
+    /// `sub` is a claim of its own, not one of the extra ones.
+    #[tokio::test]
+    async fn the_subject_can_be_the_address() {
+        let (validator, _) = validator_with_keys(|config| config.email_claim = "sub".into()).await;
+        let token = signed_token(serde_json::json!({ "sub": "person@example.com" }));
+        let identity = validator.validate(&token).await.unwrap();
+        assert_eq!(identity.email.as_deref(), Some("person@example.com"));
+    }
+
+    /// `nbf` has the leeway of `exp`; a token does not need to have one.
+    #[tokio::test]
+    async fn a_token_is_refused_before_its_time() {
+        let (validator, _) = validator_with_keys(|config| config.clock_skew_seconds = 60).await;
+        let at = |seconds: i64| {
+            signed_token(serde_json::json!({ "nbf": chrono::Utc::now().timestamp() + seconds }))
+        };
+        assert!(validator.validate(&at(-10)).await.is_ok());
+        assert!(validator.validate(&at(30)).await.is_ok());
+        assert!(matches!(
+            validator.validate(&at(3600)).await,
+            Err(SecurityError::Unauthorized)
+        ));
     }
 
     /// An identity provider that stops answering does not hold up people whose key is

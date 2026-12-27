@@ -75,6 +75,11 @@ impl Store {
         org_id: Uuid,
         base: &str,
     ) -> StoreResult<String> {
+        // Creates of one organization take turns, so two do not pick the same free slug.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('agent-slug:' || $1::text, 0))")
+            .bind(org_id)
+            .execute(&mut **tx)
+            .await?;
         let mut candidate = base.to_string();
         for attempt in 2..100 {
             let exists: Option<(Uuid,)> =
@@ -438,7 +443,8 @@ pub(crate) async fn add_agent_version_tx(
         let agent = sqlx::query_as::<_, Agent>(
             r#"
             UPDATE agents
-            SET current_version = $3, name = $4, description = $5, updated_at = now()
+            SET current_version = $3, name = $4, description = $5, labels = $6,
+                updated_at = now()
             WHERE org_id = $1 AND id = $2
             RETURNING *
             "#,
@@ -448,6 +454,7 @@ pub(crate) async fn add_agent_version_tx(
         .bind(next_version)
         .bind(&definition.metadata.name)
         .bind(&definition.metadata.description)
+        .bind(sqlx::types::Json(&definition.metadata.labels))
         .fetch_one(&mut **tx)
         .await?;
 
@@ -563,13 +570,16 @@ impl Store {
         StoreError::refuse_in_use("agent", used_by)?;
         let removes = Self::agent_cascade_in(tx, org_id, agent_id).await?;
         // Proposals have no foreign key (they cover agents and skills).
-        sqlx::query(
+        for sql in [
             "DELETE FROM change_proposals WHERE org_id = $1 AND resource_type = 'agent' AND resource_id = $2",
-        )
-        .bind(org_id)
-        .bind(agent_id)
-        .execute(&mut **tx)
-        .await?;
+            "DELETE FROM self_learning_proposals WHERE org_id = $1 AND resource_type = 'agent' AND resource_id = $2",
+        ] {
+            sqlx::query(sql)
+                .bind(org_id)
+                .bind(agent_id)
+                .execute(&mut **tx)
+                .await?;
+        }
         sqlx::query("DELETE FROM agents WHERE org_id = $1 AND id = $2")
             .bind(org_id)
             .bind(agent_id)
@@ -757,11 +767,8 @@ fn agent_filter_sql() -> String {
   AND ($5::uuid IS NULL OR a.owner_team_id = $5)
   AND ($6::text IS NULL OR a.visibility = $6)
   AND (NOT $7::bool OR (a.status <> 'archived' AND {needs_attention}))
-  AND ($8::bool OR a.owner_user_id = $9
-       OR CASE WHEN $11::bool AND a.owner_team_id IS NOT NULL
-            THEN a.owner_team_id = ANY($10)
-            ELSE a.visibility = 'org'
-                 OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)"#
+  AND {visible}"#,
+        visible = crate::access::visible("a", 8)
     )
 }
 

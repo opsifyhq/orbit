@@ -14,6 +14,10 @@ or one bound on the agent itself (so single-agent runs get tokens too). The toke
 visible to any shell/tool in that execution and bypasses broker capability allowlists,
 approvals and audit. Use a dedicated least-privilege token and a separate worker setup.
 
+When several connections of one code host reach the run, the first that gives a token counts:
+the agent's own connections in their order, then the team's. Token and host always come from
+the same connection. A connection that is expired or revoked gives none.
+
 A connection whose allowed actions only read gives no token, because the CLI could write with
 it ([ADR 0031](../decisions/0031-connection-limits.md)). `gh` or `glab` then is not logged in.
 Allow an action that writes on the connection, or use the connector tools.
@@ -21,10 +25,10 @@ Allow an action that writes on the connection, or use the connector tools.
 ## Work under a completion policy
 
 A run whose work source has a completion policy gets no credential for its code host:
-every write goes through the broker. A worker under a profile with `allowGh` takes no
-such work for GitHub, and one with `allowGlab` none for GitLab; the work waits for
-another worker and the team's **Readiness** card names the profile. Keep the CLI
-profiles for work without a policy. See
+every write goes through the broker. A worker whose setup has `allowGh` takes no
+such work for GitHub, and one whose setup has `allowGlab` none for GitLab; the work waits for
+another worker and the team's **Readiness** card names the setup. Keep setups with these
+tokens for work without a policy. See
 [Agent teams](agent-teams.md#readiness).
 
 ## Usage

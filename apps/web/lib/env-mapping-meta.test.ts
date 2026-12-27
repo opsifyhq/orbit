@@ -80,3 +80,27 @@ test("literal values are write-only and can be kept while editing", () => {
     "Choose where MODE comes from.",
   ]);
 });
+
+test("a row with a source but no name stops the save instead of being dropped", () => {
+  const unnamed = "Name every variable, or remove the rows without a name.";
+  const messages = (row: Partial<ReturnType<typeof emptyRow>>) =>
+    draftIssues("x", [...toRows(mapping), { ...emptyRow(), ...row }]).map((issue) => issue.message);
+  assert.deepEqual(messages({ connectionId: "c1" }), [unnamed]);
+  assert.deepEqual(messages({ source: "secret", secretKey: "slack" }), [unnamed]);
+  assert.deepEqual(messages({ source: "value", value: "x" }), [unnamed]);
+  assert.deepEqual(messages({ source: "value", hasValue: true }), [unnamed]);
+  assert.deepEqual(messages({}), [], "a row that is empty is still left out");
+});
+
+test("a copied or renamed variable asks for its stored value again", () => {
+  const stored = { mappings: [{ envVar: "MODE", hasValue: true }] };
+  assert.deepEqual(draftIssues("x", toRows(stored)), []);
+  const again = "Enter the value of MODE again. A stored value is not copied to another set or name.";
+  assert.deepEqual(draftIssues("x", toRows(stored, true)).map((issue) => issue.message), [again]);
+
+  const renamed = toRows(stored).map((row) => ({ ...row, envVar: "LEVEL" }));
+  assert.match(draftIssues("x", renamed)[0].message, /value of LEVEL again/);
+  assert.deepEqual(toEntries(renamed.map((row) => ({ ...row, value: "high" }))), [
+    { envVar: "LEVEL", connectionId: null, secretKey: null, value: "high" },
+  ]);
+});

@@ -3,7 +3,6 @@
 import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
 import { Boxes, Plus, Zap } from "lucide-react";
 import { toast } from "sonner";
 
@@ -31,6 +30,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { ResourceAccess } from "@/components/ui/resource-access";
 import { Status } from "@/components/ui/status";
+import { visibilityLabel, VISIBILITY_LABELS } from "@/lib/access";
 import {
   PROVIDER_STATUS,
   catalogOf,
@@ -42,8 +42,7 @@ import {
   type ProviderKind,
 } from "@/lib/provider-meta";
 import { useTestProvider } from "@/lib/providers";
-import { useLicense, useProviders } from "@/lib/queries";
-import { listAccessTeams } from "@/lib/access-teams";
+import { useAccessTeams, useLicense, useProviders } from "@/lib/queries";
 import type { ProviderView } from "@/lib/types";
 import { useUrlText } from "@/lib/use-url-text";
 import { relativeTime } from "@/lib/utils";
@@ -58,7 +57,6 @@ const FILTER_LABEL: Record<Filter, string> = {
 };
 const isFilter = (value: string | null): value is Filter => value !== null && value in FILTER_LABEL;
 
-const VISIBILITY_LABEL: Record<string, string> = { private: "Private", team: "Team", org: "Organization" };
 
 function modelOf(provider: ProviderView): string {
   return String(((provider.config ?? {}) as Record<string, unknown>).model ?? "");
@@ -110,12 +108,7 @@ function ModelsList() {
   const accessControl = features.includes("teams") && features.includes("resource_permissions");
   // A checkbox is worth showing only when a bulk action follows it.
   const canSelect = canWrite.allowed || (accessControl && canShare.allowed);
-  const accessTeams = useQuery({
-    queryKey: ["access-teams"],
-    queryFn: listAccessTeams,
-    staleTime: 60_000,
-    enabled: accessControl,
-  });
+  const accessTeams = useAccessTeams(accessControl);
 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -193,10 +186,10 @@ function ModelsList() {
     filter !== "all" ? FILTER_LABEL[filter] : null,
     accessControl && teamFilter !== "all"
       ? teamFilter === "none"
-        ? "no team"
+        ? "no access team"
         : (accessTeams.data?.find((team) => team.id === teamFilter)?.name ?? "one team")
       : null,
-    accessControl && visibilityFilter !== "all" ? `${VISIBILITY_LABEL[visibilityFilter] ?? visibilityFilter} access` : null,
+    accessControl && visibilityFilter !== "all" ? `${visibilityLabel(visibilityFilter)} access` : null,
   ].filter((item): item is string => Boolean(item));
 
   return (
@@ -270,9 +263,9 @@ function ModelsList() {
               className="w-auto min-w-40"
             >
               <option value="all">All access</option>
-              <option value="private">Private</option>
-              <option value="team">Team</option>
-              <option value="org">Organization</option>
+              {Object.entries(VISIBILITY_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
             </Select>
           </div>
         ) : null}
@@ -391,7 +384,7 @@ function ModelsList() {
                       <span title={provider.lastTest ? `Tested ${relativeTime(provider.lastTest.at)}` : undefined}>
                         <Status meta={PROVIDER_STATUS[state]} />
                       </span>
-                      {isEndpoint && canWrite.allowed ? (
+                      {isEndpoint && canWrite.allowed && provider.canManage ? (
                         // Above the row link, so testing does not open the provider.
                         <Button
                           size="icon-sm"

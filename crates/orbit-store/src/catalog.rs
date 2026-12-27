@@ -141,18 +141,15 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<Provider>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, Provider>(
+        Ok(sqlx::query_as::<_, Provider>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT * FROM providers
             WHERE org_id = $1
-              AND ($2::bool OR owner_user_id = $3
-                   OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($4)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY created_at DESC
             "#,
-        )
+            visible = crate::access::visible("providers", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)
@@ -304,12 +301,12 @@ impl Store {
         Ok(result.rows_affected() == 1)
     }
 
-    /// Remember the outcome of a connection test. Does not touch `updated_at`: testing a
-    /// provider does not change it.
+    /// Remember the outcome of a test of `probed`, unless its config (apart from the model
+    /// catalog) or credential was changed while the test ran: the answer is about the old
+    /// one. Does not touch `updated_at`: testing a provider does not change it.
     pub async fn record_provider_test(
         &self,
-        org_id: Uuid,
-        provider_id: Uuid,
+        probed: &Provider,
         ok: bool,
         latency_ms: i64,
         model_count: i32,
@@ -325,22 +322,26 @@ impl Store {
                 last_test_model_count = $5,
                 last_test_error = $6
             WHERE org_id = $1 AND id = $2
+              AND config #- '{settings,models}' = $7::jsonb #- '{settings,models}'
+              AND secret_ref IS NOT DISTINCT FROM $8
             "#,
         )
-        .bind(org_id)
-        .bind(provider_id)
+        .bind(probed.org_id)
+        .bind(probed.id)
         .bind(ok)
         .bind(latency_ms)
         .bind(model_count)
         .bind(error)
+        .bind(&probed.config)
+        .bind(&probed.secret_ref)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// The agents, agent teams and worker profiles that name the provider, whose runs
-    /// fail while it is disabled: at most [`crate::IN_USE_LIMIT`] labels. The delete
-    /// refusal also lists mappings that name its credential.
+    /// The agents and agent teams that name the provider, whose runs fail while it is
+    /// disabled: at most [`crate::IN_USE_LIMIT`] labels. The delete refusal also lists
+    /// variable sets and worker setups with a mapping that names its credential.
     pub async fn provider_used_by(
         &self,
         org_id: Uuid,
@@ -352,8 +353,8 @@ impl Store {
         Ok(used_by)
     }
 
-    /// Delete a provider. Refused with [`StoreError::InUse`] while an agent, agent team or
-    /// worker profile still names it, or an environment mapping names its credential (#434).
+    /// Delete a provider. Refused with [`StoreError::InUse`] while an agent or agent team
+    /// names it, or a mapping of a variable set or worker setup names its credential.
     pub async fn delete_provider(&self, org_id: Uuid, provider_id: Uuid) -> StoreResult<()> {
         let mut tx = self.begin().await?;
         // Lock the row first so a concurrent rename or delete waits for this one. Saves
@@ -505,37 +506,52 @@ impl Store {
         Ok(connection)
     }
 
-    #[allow(clippy::type_complexity)]
+    /// Every connection of the organization to this service that has a credential:
+    /// `(connection id, credential reference)`.
+    pub async fn connection_credentials(
+        &self,
+        org_id: Uuid,
+        connector_slug: &str,
+    ) -> StoreResult<Vec<(Uuid, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT c.id, c.credential_ref FROM connections c \
+             JOIN connectors conn ON conn.id = c.connector_id \
+             WHERE c.org_id = $1 AND conn.slug = $2 AND c.credential_ref IS NOT NULL",
+        )
+        .bind(org_id)
+        .bind(connector_slug)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn list_connections(
         &self,
         org_id: Uuid,
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<ConnectionWithConnector>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, ConnectionWithConnector>(
-            r#"
+        Ok(
+            sqlx::query_as::<_, ConnectionWithConnector>(sqlx::AssertSqlSafe(format!(
+                r#"
             SELECT c.*, conn.slug AS connector_slug, conn.name AS connector_name
             FROM connections c
             JOIN connectors conn ON conn.id = c.connector_id
             WHERE c.org_id = $1
-              AND ($2::bool OR c.owner_user_id = $3
-                   OR CASE WHEN $5::bool AND c.owner_team_id IS NOT NULL
-                        THEN c.owner_team_id = ANY($4)
-                        ELSE c.visibility = 'org'
-                             OR (c.visibility = 'team' AND c.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = c.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY c.created_at DESC
             "#,
+                visible = crate::access::visible("c", 2)
+            )))
+            .bind(org_id)
+            .bind(privileged)
+            .bind(user_id)
+            .bind(&team_ids)
+            .bind(isolation)
+            .fetch_all(&self.pool)
+            .await?,
         )
-        .bind(org_id)
-        .bind(privileged)
-        .bind(user_id)
-        .bind(&team_ids)
-        .bind(isolation)
-        .fetch_all(&self.pool)
-        .await?)
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// A new credential also clears the last check, which was about the old one.
     pub async fn update_connection(
         &self,
@@ -677,11 +693,11 @@ impl Store {
     /// by testing again; `expired` and `revoked` are never overwritten by a probe.
     ///
     /// `message` says why a failed check failed and is kept (at most 500 characters) for the
-    /// Connectors list; a passing check clears it.
+    /// Connectors list; a passing check clears it. Nothing is stored when the config or the
+    /// credential of `checked` was changed meanwhile: the answer is about the old one.
     pub async fn set_connection_check(
         &self,
-        org_id: Uuid,
-        connection_id: Uuid,
+        checked: &Connection,
         ok: bool,
         message: &str,
     ) -> StoreResult<()> {
@@ -689,13 +705,15 @@ impl Store {
         sqlx::query(
             "UPDATE connections
              SET status = CASE WHEN status IN ('active', 'error') THEN $3 ELSE status END,
-                 last_checked_at = now(), last_check_message = $4, updated_at = now()
-             WHERE org_id = $1 AND id = $2",
+                 last_checked_at = now(), last_check_message = $4
+             WHERE org_id = $1 AND id = $2 AND config = $5 AND credential_ref IS NOT DISTINCT FROM $6",
         )
-        .bind(org_id)
-        .bind(connection_id)
+        .bind(checked.org_id)
+        .bind(checked.id)
         .bind(if ok { "active" } else { "error" })
         .bind(message)
+        .bind(&checked.config)
+        .bind(&checked.credential_ref)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -815,13 +833,11 @@ async fn rename_provider_references(
         .await?;
     }
 
-    let teams: Vec<(Uuid, Value)> = sqlx::query_as(
-        "SELECT id, definition FROM agent_teams WHERE org_id = $1 AND definition::text LIKE '%' || $2 || '%'",
-    )
-    .bind(org_id)
-    .bind(old_name)
-    .fetch_all(&mut **tx)
-    .await?;
+    let teams: Vec<(Uuid, Value)> =
+        sqlx::query_as("SELECT id, definition FROM agent_teams WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_all(&mut **tx)
+            .await?;
     for (team_id, mut definition) in teams {
         let mut changed = false;
         if let Some(model) = definition.get_mut("model").and_then(Value::as_object_mut) {

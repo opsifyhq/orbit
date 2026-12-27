@@ -3,7 +3,6 @@
 import { Fragment, Suspense, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Cable, CircleHelp, Eye, PencilLine, Plus, RotateCcw, SlidersHorizontal, Webhook } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
@@ -37,10 +36,10 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
-import { listAccessTeams } from "@/lib/access-teams";
+import { visibilityLabel, VISIBILITY_LABELS } from "@/lib/access";
 import {
-  ACCESS_LABEL,
   connectionHealth,
+  credentialOptional,
   DEFAULT_PARAMS,
   EFFECT_NAME,
   EFFECT_ORDER,
@@ -62,7 +61,7 @@ import { connectionUsageSummary, useConnectionUsage, type ConnectionUsers } from
 import { connectionStatus, initials, type Capability } from "@/lib/connections";
 import { docRoute } from "@/lib/docs";
 import { capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
-import { useConnections, useConnectors } from "@/lib/queries";
+import { useAccessTeams, useConnections, useConnectors } from "@/lib/queries";
 import type { ConnectionView, ConnectorView } from "@/lib/types";
 import { useUrlText } from "@/lib/use-url-text";
 import { relativeTime } from "@/lib/utils";
@@ -104,7 +103,7 @@ function Connections() {
   const connections = useConnections();
   const connectors = useConnectors();
   const usage = useConnectionUsage();
-  const accessTeams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
+  const accessTeams = useAccessTeams();
 
   // The search box answers each keystroke; the URL follows shortly after.
   const [query, setQuery, settleQuery] = useUrlText(params.q, (q) => navigate({ ...params, q }));
@@ -144,12 +143,17 @@ function Connections() {
     return (scope: string) => names.get(scope) ?? capabilityLabel(scope);
   }, [connectors.data]);
 
+  const optionalCredential = useMemo(() => {
+    const slugs = new Set((connectors.data ?? []).filter((item) => credentialOptional(item.auth)).map((item) => item.slug));
+    return (slug: string) => slugs.has(slug);
+  }, [connectors.data]);
+
   const live = { ...params, q: query };
   const all = useMemo(() => connections.data ?? [], [connections.data]);
   const { visible, counts } = useMemo(
-    () => listConnections(all, live, scopeLabel),
+    () => listConnections(all, live, scopeLabel, optionalCredential),
     // `live` is rebuilt from these each render
-    [all, scopeLabel, query, params.status, params.team, params.access, params.sort],
+    [all, scopeLabel, optionalCredential, query, params.status, params.team, params.access, params.sort],
   );
   const perConnector = useMemo(() => {
     const result = new Map<string, number>();
@@ -318,7 +322,7 @@ function Connections() {
                   className="sm:w-auto sm:min-w-44"
                 >
                   <option value="all">All access</option>
-                  {Object.entries(ACCESS_LABEL).map(([value, label]) => (
+                  {Object.entries(VISIBILITY_LABELS).map(([value, label]) => (
                     <option key={value} value={value}>
                       {label}
                     </option>
@@ -379,6 +383,7 @@ function Connections() {
                     scopeLabel={scopeLabel}
                     users={usage.usersOf(connection.id)}
                     usageKnown={usage.isKnown}
+                    warnCredential={!connectors.isLoading && !optionalCredential(connection.connectorSlug)}
                     selected={selected.has(connection.id)}
                     onSelect={
                       canShare.allowed
@@ -445,8 +450,8 @@ function describeFilters(params: ConnectionListParams, teamName: (id: string) =>
   const parts = [
     params.q.trim() ? `“${params.q.trim()}”` : null,
     params.status !== "all" ? STATUS_LABEL[params.status] : null,
-    params.team === "none" ? "no team" : params.team !== "all" ? `team ${teamName(params.team)}` : null,
-    params.access !== "all" ? `${ACCESS_LABEL[params.access]} access` : null,
+    params.team === "none" ? "no access team" : params.team !== "all" ? `team ${teamName(params.team)}` : null,
+    params.access !== "all" ? `${visibilityLabel(params.access)} access` : null,
   ].filter(Boolean);
   return parts.length ? `Filtered by ${parts.join(", ")}.` : "";
 }
@@ -457,6 +462,7 @@ function ConnectionRow({
   scopeLabel,
   users,
   usageKnown,
+  warnCredential,
   selected,
   onSelect,
 }: {
@@ -465,6 +471,8 @@ function ConnectionRow({
   scopeLabel: (scope: string) => string;
   users: ConnectionUsers;
   usageKnown: boolean;
+  /** Whether a missing credential is a problem for this service. */
+  warnCredential: boolean;
   selected: boolean;
   /** Left out for a role that has no bulk action, so the row shows no checkbox. */
   onSelect?: (checked: boolean) => void;
@@ -472,7 +480,7 @@ function ConnectionRow({
   const health = connectionHealth(connection);
   const allowed =
     summary ?? (connection.scopes.length ? `${connection.scopes.length} capabilities allowed` : "");
-  const credential = connection.hasCredential ? null : (
+  const credential = connection.hasCredential || !warnCredential ? null : (
     <span className="text-warning">No credential stored</span>
   );
   return (

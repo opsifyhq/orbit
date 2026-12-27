@@ -50,7 +50,7 @@ consume any Secret in it. Separate trust boundaries by namespace.
 | Registry owner, docker config pull Secret | Kubelet | Replace credentials, test a new pull with an uncached image. Running processes do not need registry access |
 | Platform operator, worker-token, opencode-worker-token, pi-worker-token | Corresponding fixed worker | Issue scoped replacement, drain, roll the worker and confirm a fresh result before revoking the old token |
 | Harness operator, OpenCode auth export and Pi seed | Corresponding init container | Restrict to required files and recreate pods. Seed copies do not track later updates |
-| Optional launcher-token | API and launcher only | Pause launches and roll both. Generated workers use independent per-launch credentials |
+| Platform operator, launcher-token (required while launcher.enabled, the default) | API and launcher only | Pause launches and roll both. Generated workers use independent per-launch credentials |
 | Private trust owner, caCertificates.key | Configured client pods | Stage overlapping trust, restart affected pods, verify private endpoints before removing old roots |
 
 An existing platform Secret requires secrets.create=false. Helm does not own it.
@@ -79,7 +79,7 @@ before applying rendered manifests, reinstalling or restarting readers. Helm
 cannot protect an already running namespace against direct Secret mutation.
 
 There is no supported in-place master key migration. See ADR 0004 and the
-restore checklist in docs/development/disconnected-kubernetes.md. If the key is
+Restore section of docs/development/backup-and-upgrade.md. If the key is
 lost stop changes, restore the matching database and key into an isolated recovery
 namespace, and verify decryption before cutover. Never generate a replacement
 as an upgrade workaround.

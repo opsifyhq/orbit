@@ -37,7 +37,7 @@
     { "name": "orbit-ca", "keys": "ca-bundle.crt", "usedBy": "API, web app and launched Jobs" },
     { "name": "orbit-tls", "keys": "tls.crt, tls.key", "usedBy": "ingress" },
     { "name": "orbit-license", "keys": "license.jwt", "usedBy": "API" },
-    { "name": "orbit-secrets", "keys": "master-key, database-url, oidc-client-secret", "usedBy": "API. database-url names the bundled PostgreSQL service and carries the same password as the postgresql.password value given at install." }
+    { "name": "orbit-secrets", "keys": "master-key, database-url, oidc-client-secret, launcher-token", "usedBy": "API; the launcher reads launcher-token too, and neither starts without it. database-url names the bundled PostgreSQL service and carries the same password as the postgresql.password value given at install." }
   ],
   "harness": {
     "recommended": "pi",

@@ -43,8 +43,8 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
         loop {
             ticker.tick().await;
             let tick = Tick::start(&output_state, "outputs");
-            crate::output_delivery::deliver_pending(&output_state).await;
-            tick.done(true);
+            let ok = crate::output_delivery::deliver_pending(&output_state).await;
+            tick.done(ok);
         }
     }));
 
@@ -405,6 +405,14 @@ pub async fn audit_license_transition(state: &AppState, from: &str, to: &str) {
     }
 }
 
+/// The moment `days` ago. A number no date can hold means the start of time, so nothing is
+/// older.
+pub(crate) fn days_ago(days: u32) -> chrono::DateTime<Utc> {
+    Utc::now()
+        .checked_sub_signed(chrono::Duration::days(days.into()))
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+}
+
 /// Parse a retention that is opt-in (`ORBIT_AUDIT_RETENTION_DAYS`,
 /// `ORBIT_ARTIFACT_RETENTION_DAYS`). Unset, empty, `0` or invalid -> keep everything
 /// (`None`), so an upgrade or a typing mistake never deletes anything.
@@ -437,7 +445,7 @@ fn spawn_audit_retention(state: &AppState) -> Option<JoinHandle<()>> {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
-                let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+                let cutoff = days_ago(days);
                 match retention_state.store.prune_audit_logs(cutoff).await {
                     Ok(0) => {}
                     Ok(count) => tracing::info!(count, days, "pruned old audit log entries"),
@@ -462,7 +470,7 @@ fn spawn_artifact_retention(state: &AppState) -> Option<JoinHandle<()>> {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
-                let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+                let cutoff = days_ago(days);
                 match retention_state.store.expire_artifacts(cutoff).await {
                     Ok(0) => {}
                     Ok(count) => {
@@ -481,7 +489,7 @@ async fn archive_old_runs(state: &AppState) {
     let Some(days) = state.archive_after_days else {
         return;
     };
-    let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+    let cutoff = days_ago(days);
     match state.store.archive_executions_before(cutoff).await {
         Ok(0) => {}
         Ok(count) => tracing::info!(count, days, "archived old executions"),
@@ -836,20 +844,19 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         "agentVersion": version.version,
     });
 
-    let harness_kind = match trigger
-        .harness_kind
-        .as_deref()
-        .and_then(|value| value.parse::<orbit_domain::HarnessKind>().ok())
-        .or_else(|| spec.harness.as_ref().map(|harness| harness.kind))
-    {
-        Some(kind) => kind,
-        None => match state.default_harness().await? {
-            Some(kind) => kind,
-            None => {
-                tracing::warn!(trigger_id = %trigger.id, "scheduled trigger skipped: no harness configured");
-                return Ok(FireOutcome::Skipped("no_harness"));
-            }
-        },
+    let named = trigger.harness_kind.as_deref();
+    // A name this build does not know was saved by a newer ORBIT.
+    if let Some(name) = named.filter(|name| name.parse::<orbit_domain::HarnessKind>().is_err()) {
+        tracing::warn!(trigger_id = %trigger.id, harness = %name, "scheduled trigger skipped: unknown harness");
+        return Ok(FireOutcome::Skipped("no_harness"));
+    }
+    let Some(harness_kind) = state
+        .resolve_harness(named, &spec)
+        .await
+        .map_err(|error| anyhow::anyhow!(error.message))?
+    else {
+        tracing::warn!(trigger_id = %trigger.id, "scheduled trigger skipped: no harness configured");
+        return Ok(FireOutcome::Skipped("no_harness"));
     };
     let placement = spec
         .harness
@@ -1024,10 +1031,12 @@ async fn fire_team_trigger(
     } else {
         String::new()
     };
+    let mut payload = serde_json::json!({ "triggerId": trigger.id, "firedAt": fired_at });
+    definition.fill_repositories(&mut payload);
     let input = serde_json::json!({
         "task": task,
         "instructions": instructions,
-        "payload": { "triggerId": trigger.id, "firedAt": fired_at },
+        "payload": payload,
         "definition": definition.clone(),
         "autoApprove": false,
     });
@@ -1098,7 +1107,7 @@ async fn start_scheduled_team(
         }
         let _ = state
             .store
-            .update_team_run(run.id, "failed", None, Some(&error.message))
+            .finish_team_run(run.id, "failed", None, Some(&error.message))
             .await;
         return skip_delayed(state, &run, trigger_id, error).await;
     }
@@ -1116,7 +1125,8 @@ pub(crate) const HEARTBEAT_STALE_SECONDS: i64 = 90;
 /// How long an execution lease is valid after the worker's last heartbeat.
 pub(crate) const EXECUTION_LEASE_SECONDS: i64 = 90;
 /// A claimed run with no activity for this long was never started by its worker. Long
-/// enough for a large repository checkout, which reports only when it finishes.
+/// enough for the slowest silent part of a start: one repository checkout, which reports
+/// when it finishes.
 const UNSTARTED_SILENT_SECONDS: i64 = 600;
 /// How long a claimed, never-started run may ignore a cancel request.
 const UNSTARTED_CANCEL_SECONDS: i64 = 60;
@@ -1201,7 +1211,7 @@ async fn reap(state: &AppState, lost_workers: bool, leases: bool) -> bool {
     }
 
     if let Some(days) = state.output_delivery_retention_days {
-        let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+        let cutoff = days_ago(days);
         let mut pruned = 0u64;
         for _ in 0..MAX_OUTPUT_DELIVERY_PRUNE_BATCHES {
             match state
@@ -1595,6 +1605,14 @@ fn runtime_failure_backoff(interval_seconds: i32, failures: i32) -> chrono::Dura
     )
 }
 
+/// Whether a run failed because the session it should resume does not exist any more.
+fn session_missing(run: &orbit_store::ExecutionRecord) -> bool {
+    run.error
+        .as_ref()
+        .and_then(|error| error.pointer("/details/code"))
+        .is_some_and(|code| code == orbit_contracts::SESSION_MISSING_CODE)
+}
+
 fn runtime_tick_key(runtime_id: uuid::Uuid, last_execution_id: Option<uuid::Uuid>) -> String {
     match last_execution_id {
         Some(id) => format!("runtime:{runtime_id}:after:{id}"),
@@ -1691,6 +1709,11 @@ async fn advance_runtime(
                 .halt_agent_runtime(runtime.id, "agent is not active")
                 .await,
         );
+        return Ok(());
+    }
+
+    // Not due yet: nothing below would start a run, so the last one is not read.
+    if runtime.status == "running" && runtime.next_run_at > chrono::Utc::now() {
         return Ok(());
     }
 
@@ -1859,6 +1882,9 @@ async fn advance_runtime(
             return Ok(());
         }
     }
+    // The session of the last run, unless that run failed because it is gone: asking for
+    // it again would fail the same way until the runtime stops.
+    let session_missing = last_failed.is_some_and(session_missing);
     let input = serde_json::json!({
         "task": runtime.task,
         "payload": { "runtimeId": runtime.id },
@@ -1890,6 +1916,7 @@ async fn advance_runtime(
             input,
             session_ref: last
                 .as_ref()
+                .filter(|_| !session_missing)
                 .and_then(|execution| execution.session_ref.as_deref()),
             skills: &[],
             timeout_seconds: spec.resources.timeout_seconds,
@@ -1957,6 +1984,20 @@ async fn advance_runtime(
             chrono::Utc::now() + chrono::Duration::seconds(runtime.interval_seconds as i64),
         )
         .await?;
+    if session_missing {
+        let noted = state
+            .store
+            .append_execution_event(
+                runtime.org_id,
+                execution.id,
+                "status",
+                orbit_domain::LogLevel::Warn,
+                "the conversation of the last run is gone, so this run starts a new one",
+                &serde_json::json!({}),
+            )
+            .await;
+        logged(runtime.id, "note the new session", noted.map(|_| ()));
+    }
     if recorded.is_none() {
         logged(
             runtime.id,
@@ -1973,9 +2014,16 @@ async fn advance_runtime(
 
 #[cfg(test)]
 mod tests {
-    use super::{license_phase, opt_in_retention_days, Listening};
+    use super::{days_ago, license_phase, opt_in_retention_days, Listening};
     use orbit_security::LicenseStatus;
     use std::time::{Duration, Instant};
+
+    /// Any accepted number of days gives a date; the largest reaches back past every row.
+    #[test]
+    fn a_long_retention_gives_a_date() {
+        assert!(days_ago(u32::MAX) < days_ago(10_000));
+        assert!(days_ago(0) <= chrono::Utc::now());
+    }
 
     /// Silent workers are judged only after 90 seconds in which they could report.
     #[test]

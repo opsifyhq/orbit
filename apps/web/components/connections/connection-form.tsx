@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Plug } from "lucide-react";
 
@@ -16,11 +16,10 @@ import {
   type ResourceSubmit,
 } from "@/components/resource-access-fields";
 import { Badge } from "@/components/ui/badge";
+import { FormSection, FormSections, useFormSection } from "@/components/ui/form-section";
 import {
-  SectionCard,
   SectionPills,
   SectionRail,
-  sectionNeighbours,
   type NavSection,
 } from "@/components/ui/section-nav";
 import { Button } from "@/components/ui/button";
@@ -34,10 +33,12 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   applyUrl,
   connectionSectionOfPath,
+  emptyUrlError,
   formatList,
   parseList,
   setConfigField,
   urlFromConfig,
+  withoutBlankKubernetesFields,
 } from "@/lib/connection-config";
 import {
   CREDENTIAL_HELP,
@@ -95,48 +96,6 @@ type Connector = {
 interface Issue {
   section: SectionId;
   message: string;
-}
-
-/**
- * The sections this form has. Access control is left out when the license leaves nothing
- * to choose in it; the last section then says who can see the item (phones).
- */
-const SectionOrderContext = createContext<{ order: SectionId[]; accessNote: boolean }>({
-  order: SECTION_ORDER,
-  accessNote: false,
-});
-
-function FormSection({
-  id,
-  active,
-  go,
-  description,
-  keepMounted,
-  children,
-}: {
-  id: SectionId;
-  active: SectionId;
-  go: (id: SectionId) => void;
-  description: string;
-  /** Hide instead of unmounting, for a section whose own state Save still reads. */
-  keepMounted?: boolean;
-  children: ReactNode;
-}) {
-  const { order, accessNote } = useContext(SectionOrderContext);
-  return (
-    <SectionCard
-      id={id}
-      active={active}
-      title={SECTION_TITLES[id]}
-      description={description}
-      onGo={go}
-      keepMounted={keepMounted}
-      {...sectionNeighbours(order, SECTION_TITLES, id)}
-    >
-      {children}
-      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
-    </SectionCard>
-  );
 }
 
 /**
@@ -254,6 +213,8 @@ export function ConnectionForm({
     setConfigText(JSON.stringify(config, null, 2));
     setListText({});
     setConfigError(null);
+    // A credential belongs to the service it was typed for.
+    setCredential("");
     setUrl(urlFromConfig(slug, config));
     setStartUrl(urlFromConfig(slug, config));
   }
@@ -287,9 +248,8 @@ export function ConnectionForm({
   const issues: Issue[] = [];
   if (!connector) issues.push({ section: "service", message: "Choose a service." });
   if (!name.trim()) issues.push({ section: "account", message: "Enter a name." });
-  const badUrl = usesUrl ? urlError(url) : null;
+  const badUrl = usesUrl ? (urlError(url) ?? emptyUrlError(connectorSlug, url, startUrl)) : null;
   if (badUrl) issues.push({ section: "account", message: badUrl });
-  if (connectorSlug === "webhook" && !url.trim()) issues.push({ section: "account", message: "Enter the webhook URL." });
   for (const key of schema.required ?? []) {
     if (!usesUrl && schemaValue(key) === "") {
       issues.push({ section: "account", message: `Enter ${schema.properties?.[key]?.title ?? humanizeIdentifier(key)}.` });
@@ -336,8 +296,7 @@ export function ConnectionForm({
   const issueCount = (id: SectionId) => (showIssues ? shownIssues.filter((issue) => issue.section === id).length : 0);
 
   // ------------------------------------------------------------------ sections
-  const [active, setActive] = useState<SectionId>(editing || initialConnector ? "account" : "service");
-  const [focusRequest, setFocusRequest] = useState(0);
+  const { active, setActive, go } = useFormSection<SectionId>(editing || initialConnector ? "account" : "service", (hash) => (isSectionId(hash) ? hash : null));
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the connection.
   const access = useAccessControlAvailable();
@@ -346,28 +305,6 @@ export function ConnectionForm({
   useEffect(() => {
     if (accessNote && active === "sharing") setActive(editing || initialConnector ? "account" : "service");
   }, [accessNote, active, editing, initialConnector]);
-  useEffect(() => {
-    const sync = () => {
-      const fromHash = window.location.hash.replace(/^#/, "");
-      if (isSectionId(fromHash)) setActive(fromHash);
-    };
-    sync();
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
-    node?.scrollIntoView({ block: "start" });
-    node
-      ?.querySelector<HTMLElement>("[role=radio][aria-checked=true], input:not([type=hidden]):not(:disabled), textarea, select")
-      ?.focus({ preventScroll: true });
-  }, [focusRequest, active]);
-  function go(id: SectionId) {
-    setActive(id);
-    setFocusRequest((count) => count + 1);
-    window.history.replaceState(null, "", `#${id}`);
-  }
 
   async function submit() {
     if (issues.length) {
@@ -377,7 +314,11 @@ export function ConnectionForm({
     }
     const access = accessForSubmit(accessRef.current);
     if (!access) return;
-    const config = usesUrl ? applyUrl(connectorSlug, parsedConfig ?? {}, url, startUrl) : { ...(parsedConfig ?? {}) };
+    const config = usesUrl
+      ? applyUrl(connectorSlug, parsedConfig ?? {}, url, startUrl)
+      : isKubernetes
+        ? withoutBlankKubernetesFields(parsedConfig ?? {})
+        : { ...(parsedConfig ?? {}) };
     if (isKubernetes) {
       // Derived from the selected capabilities on every save, unless Advanced config holds
       // a deliberate override (a list the loaded capabilities would not derive).
@@ -449,7 +390,7 @@ export function ConnectionForm({
     ) : null;
 
   return (
-    <SectionOrderContext.Provider value={{ order, accessNote }}>
+    <FormSections active={active} go={go} order={order} titles={SECTION_TITLES} accessNote={accessNote}>
     <div className="pb-24 lg:pb-0">
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
       <SectionPills label="Connection sections" sections={navSections} active={active} onGo={go} className="mb-4" />
@@ -477,8 +418,6 @@ export function ConnectionForm({
         <div className="min-w-0 max-w-3xl space-y-5">
           <FormSection
             id="service"
-            active={active}
-            go={go}
             description={editing ? "The service this connection belongs to. It cannot change after creation." : "Which service this connection is for."}
           >
             {sectionIssues("service")}
@@ -523,7 +462,7 @@ export function ConnectionForm({
             ) : null}
           </FormSection>
 
-          <FormSection id="account" active={active} go={go} description={`The ${connector?.name ?? "service"} account ORBIT uses, and how to reach it.`}>
+          <FormSection id="account" description={`The ${connector?.name ?? "service"} account ORBIT uses, and how to reach it.`}>
             {sectionIssues("account")}
             <Field
               label="Name"
@@ -777,8 +716,6 @@ export function ConnectionForm({
 
           <FormSection
             id="capabilities"
-            active={active}
-            go={go}
             description="What agents may do through this connection. An agent also needs the capability on its own list; its autonomy level and approvals decide the rest."
           >
             {sectionIssues("capabilities")}
@@ -848,7 +785,7 @@ export function ConnectionForm({
             )}
           </FormSection>
 
-          <FormSection id="advanced" active={active} go={go} description="The raw connector configuration. The fields above write into it; most connections never need this.">
+          <FormSection id="advanced" description="The raw connector configuration. The fields above write into it; most connections never need this.">
             {sectionIssues("advanced")}
             <Field label="Config" htmlFor="connection-config-json" hint="A JSON object. Never put secrets here: use the credential." error={!parsedConfig ? "This is not a JSON object." : undefined}>
               <Textarea
@@ -869,8 +806,6 @@ export function ConnectionForm({
           {access.available ? (
             <FormSection
               id="sharing"
-              active={active}
-              go={go}
               keepMounted
               description="Who can see this connection and use it for agents. Saved together with the connection."
             >
@@ -897,7 +832,7 @@ export function ConnectionForm({
         </div>
       </div>
     </div>
-    </SectionOrderContext.Provider>
+    </FormSections>
   );
 }
 

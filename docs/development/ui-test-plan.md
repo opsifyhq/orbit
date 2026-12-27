@@ -100,24 +100,24 @@ Then:
    type on the meta line and Save is pinned above the tab bar.
 
 ### Connections
-5. **Connections** list: same layout as Agents (search, **All / Connected / Check failed / Not
+6. **Connections** list: same layout as Agents (search, **All / Connected / Check failed / Not
    checked** filter, status column, row checkboxes with **Change access**, count). **Connect**
    on a catalogue card opens Connection Studio at `/connections/new?connector=<slug>` on the
    Account section.
-6. **New connection**: service **X**, credential `invalid-test-token`, capability
+7. **New connection**: service **X**, credential `invalid-test-token`, capability
    `posts.search` (Capabilities groups them as Read only / Change data / Publish or send,
    each with **Allow all**), Advanced config `{"query":"#orbit"}`. Create with no name or an
    invalid URL jumps to Account and lists the problem.
-7. The connection page shows what agents may do, by group and **Credential: Stored,
+8. The connection page shows what agents may do, by group and **Credential: Stored,
    encrypted**; no secret in the network payload. Edit keeps the stored credential when the
    field is left empty. **Test**, then remove the connection from the ⋯ menu.
 
 ### Account, settings and logs
-8. **Your account** (`/account`): identity, org, permissions. **Settings → License and
+9. **Your account** (`/account`): identity, org, permissions. **Settings → License and
    installation**: platform/feature readiness.
-9. **Your account → API tokens → New token** → token shown once; copy works; list shows
-   prefix only; revoke it.
-10. **Audit log** (`/logs`): recent audit activity contains agent/execution/provider/token actions.
+10. **Your account → API tokens → New token** → token shown once; copy works; list shows
+    prefix only; revoke it.
+11. **Audit log** (`/logs`): recent audit activity contains agent/execution/provider/token actions.
 
 ---
 
@@ -218,8 +218,18 @@ These are the acceptance steps for approvals of GitHub writes.
 | Workflow problems | Saving with a step that no line leads to, a step without an agent, or an outcome line without that outcome names the problem in the Agents section |
 | Run a workflow team | The run page draws the graph: finished steps are coloured, the working step spins, steps and lines not reached are dashed; a step that ran twice shows `2×`; the step list shows **Run 2** and the reported outcome. A run that fails on a loop limit marks the step as **limit reached**. The Run dialog starts with a blank task; blank runs the team's goal. A workflow too large for the card pans, shows a small map and opens whole with the **Open larger** button; at 360px the picture is an overview and **Steps as text** is open |
 | `/agent-teams` list | Same layout as Agents: search, **All / Picks up issues / On demand** filter, status column, row checkboxes with **Change access**, count under the list |
-| **Runs** (header) | `/agent-teams/runs`: search plus Active/Archived/All filter; old `/agent-teams#runs` links land here |
+| **Runs** (header) | `/agent-teams/runs`: search plus a **Not archived / Archived / All** filter; old `/agent-teams#runs` links land here |
 | Stop a running team run | Start a run whose first step is slow (mock harness, task containing `slow`); its page shows **Stop run**. Confirming ends the run as cancelled and its steps show cancelled without a reload; a finished run, or a user without `executions:cancel`, has no button; the button fits at 360px |
+
+### Workflow canvas keyboard and touch
+
+- Tab to a step on the canvas, press Enter: the editor panel shows that step and a screen
+  reader announces "Step … selected". Escape clears it.
+- With a step selected, arrow keys move it 5px (Shift: 20px); after the key is released the
+  new position stays when you select another step, and Tidy up is enabled.
+- Connection dots react within 10px of the dot (touch or mouse), except where a line starts.
+- Examples over an existing workflow open the in-app "Replace the current workflow?" dialog.
+- With the OS "reduce motion" setting on, selecting a step and "show everything" do not animate.
 
 ## Flow 12 — Skills (5 min)
 
@@ -327,7 +337,7 @@ licence messages instead.
 | Skill page → **Export SKILL.md** and **Export with files (YAML)** | Both download |
 | Agents list → **Import** | Dialog “Import from file” with a mode (Create only, Create or update, Update only); choosing a file runs a dry run that lists each item before anything is written |
 | Import the exported agent again with **Create only** | The dry run reports a conflict for the existing name; with **Create or update** it reports an update |
-| Tool policies | Managed through the API (`/api/v1/tool-policies`) or an import (kind Tool policy); there is no screen for them |
+| Settings → General → **Tool policies** (`/settings/tool-policies`) | Every rule is listed in plain words. **New rule** adds one for all agents, the switch on its row takes it out of effect, and **Delete** removes it. A rule for one agent, a priority and an impact text need the API or an import (kind Tool policy) |
 
 ## Flow 19 — Bulk archive and delete (3 min)
 
@@ -379,16 +389,6 @@ GitHub account was used. These are scripted timings, not human usability data.
 
 For each failure: page, action, expected vs actual, request id (response header
 `x-request-id`), screenshot, and whether it reproduces after `down -v`.
-
-### Workflow canvas keyboard and touch (#448)
-
-- Tab to a step on the canvas, press Enter: the editor panel shows that step and a screen
-  reader announces "Step … selected". Escape clears it.
-- With a step selected, arrow keys move it 5px (Shift: 20px); after the key is released the
-  new position stays when you select another step, and Tidy up is enabled.
-- Connection dots react within 10px of the dot (touch or mouse), except where a line starts.
-- Examples over an existing workflow open the in-app "Replace the current workflow?" dialog.
-- With the OS "reduce motion" setting on, selecting a step and "show everything" do not animate.
 
 ## Browser approval regression
 

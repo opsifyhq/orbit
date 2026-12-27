@@ -600,7 +600,13 @@ fn stored_over_environment(
         }
         oidc.group_roles = mappings;
     }
-    if counts("teamGroups", stored.team_groups.is_empty()) {
+    // The settings hold one team per group, the environment may name more. A map that is
+    // what the settings show of the environment's list was not changed by anybody, so the
+    // whole list stays.
+    let team_groups_of_env = oidc_defaults(Some(&oidc)).team_groups;
+    if counts("teamGroups", stored.team_groups.is_empty())
+        && stored.team_groups != team_groups_of_env
+    {
         let mut mappings = Vec::new();
         for (group, value) in &stored.team_groups {
             match value.split_once(':') {
@@ -1197,6 +1203,35 @@ mod verified_email_tests {
                 vec![("ops".to_string(), orbit_domain::UserRole::Viewer)]
             );
         }
+    }
+
+    /// The page holds one team per group. A save of another field leaves the second team
+    /// the environment names for a group; a changed map still replaces the list.
+    #[test]
+    fn a_save_keeps_every_team_the_environment_names() {
+        let mut auth = auth(Some(true));
+        let env = auth.oidc.as_mut().unwrap();
+        env.team_groups = vec![
+            ("ops".into(), "platform".into(), "member".into()),
+            ("ops".into(), "sre".into(), "lead".into()),
+        ];
+        let teams = env.team_groups.clone();
+        let mut row = serde_json::to_value(oidc_defaults(auth.oidc.as_ref())).unwrap();
+        row["scopes"] = serde_json::json!("openid");
+        row[OIDC_SENT_KEY] = serde_json::json!(OIDC_CLEARABLE);
+        let saved = merge_stored_oidc(auth.clone(), row.clone()).oidc.unwrap();
+        assert_eq!(saved.team_groups, teams);
+        assert_eq!(saved.scopes, ["openid"]);
+        row["teamGroups"] = serde_json::json!({ "ops": "platform:lead" });
+        let changed = merge_stored_oidc(auth, row).oidc.unwrap();
+        assert_eq!(
+            changed.team_groups,
+            [(
+                "ops".to_string(),
+                "platform".to_string(),
+                "lead".to_string()
+            )]
+        );
     }
 
     /// The environment of the tests below: every value differs from the built-in default

@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -8,8 +7,8 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::process::{
-    checked_flag_value, checked_session_ref, emit, flag_value_issue, truncate, truncate_json,
-    Ending, Next, SupervisedChild,
+    checked_flag_value, checked_session_ref, cli_version, emit, flag_value_issue, truncate,
+    truncate_json, truncate_start, Ending, Next, SupervisedChild,
 };
 use crate::process_env::child_environment;
 use crate::prompt::build_run_prompt;
@@ -244,36 +243,7 @@ impl OpenCodeHarnessAdapter {
 
     /// Resolve the installed CLI and return its version string.
     pub async fn probe(&self, settings: &OpenCodeSettings) -> Result<String, HarnessError> {
-        let candidate = settings.binary();
-        let mut command = Command::new(candidate);
-        // A probe that times out is dropped; the CLI must not outlive it.
-        command
-            .arg("--version")
-            .kill_on_drop(true)
-            .env_clear()
-            .envs(child_environment(std::env::vars_os(), std::iter::empty()));
-        command.stdout(Stdio::piped());
-        command.stderr(Stdio::piped());
-        let output = tokio::time::timeout(Duration::from_secs(8), command.output())
-            .await
-            .map_err(|_| HarnessError::unavailable("opencode --version timed out"))?
-            .map_err(|e| {
-                HarnessError::new(
-                    HarnessErrorKind::Unavailable,
-                    format!("opencode binary '{candidate}' is not available: {e}"),
-                )
-            })?;
-        if !output.status.success() {
-            return Err(HarnessError::new(
-                HarnessErrorKind::Unavailable,
-                format!(
-                    "opencode --version exited with {}: {}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ),
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        cli_version(settings.binary(), "opencode", "").await
     }
 }
 
@@ -701,7 +671,8 @@ fn open_code_environment_reference(name: &str) -> String {
 }
 
 /// Write a platform-managed provider into opencode.json so OpenCode can use
-/// ORBIT-resolved OpenAI-compatible endpoints (e.g. vLLM).
+/// ORBIT-resolved OpenAI-compatible endpoints (e.g. vLLM). `request_params` and `compat` of
+/// the endpoint are not passed on: OpenCode runs with its own defaults for them.
 fn write_open_code_provider_config(
     workspace: &Path,
     model: &orbit_contracts::ResolvedModel,
@@ -1694,7 +1665,10 @@ fn exit_failure_message(code: Option<i32>, stderr: &str, reported: Option<&str>)
     match reported.map(str::trim).filter(|text| !text.is_empty()) {
         Some(reason) => format!("{reason} (opencode exited with {code})"),
         None if stderr.is_empty() => format!("opencode exited with {code}"),
-        None => format!("opencode exited with {code}: {}", truncate(stderr, 4_000)),
+        None => format!(
+            "opencode exited with {code}: {}",
+            truncate_start(stderr, 4_000)
+        ),
     }
 }
 

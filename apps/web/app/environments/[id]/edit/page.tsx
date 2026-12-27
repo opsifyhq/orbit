@@ -15,6 +15,7 @@ import { updateEnvMapping, useEnvMapping } from "@/lib/env-mappings";
 import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 import { RoleGate } from "@/components/role-gate";
+import { useEditStart } from "@/lib/use-edit-start";
 
 export default function EditEnvironmentPage() {
   const params = useParams<{ id: string }>();
@@ -28,6 +29,7 @@ function EditEnvironmentEditor({ id }: { id: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const mapping = useEnvMapping(id);
+  const startedFrom = useEditStart(mapping.data?.updatedAt);
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
@@ -57,12 +59,13 @@ function EditEnvironmentEditor({ id }: { id: string }) {
   async function handleSubmit(input: EnvironmentInput, commitAccess: CommitAccess) {
     setSubmitting(true);
     try {
-      await updateEnvMapping(id, input);
+      await updateEnvMapping(id, { ...input, expectedUpdatedAt: startedFrom.current ?? undefined });
       const accessSaved = await commitAccess();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["env-mappings"] }),
         queryClient.invalidateQueries({ queryKey: ["worker-profile-env-mappings"] }),
       ]);
+      startedFrom.current = null;
       const outcome = resourceSaveOutcome({
         saved: "Variable set saved",
         href: `/environments/${id}`,
@@ -85,7 +88,7 @@ function EditEnvironmentEditor({ id }: { id: string }) {
         title={`Edit ${data.name}`}
         description="Workers pick up changes the next time they start."
       />
-      <RoleGate permission="settings:write" action="edit worker variables">
+      <RoleGate permission="settings:write" canManage={data.canManage} action="edit this variable set">
         <EnvironmentForm
           mapping={data}
           submitLabel="Save changes"

@@ -17,6 +17,17 @@ test('render rejects a changed master key without echoing it', () => {
   }
 });
 
+test('one render with a generated launcher token has one Secret checksum', () => {
+  const result = spawnSync('helm', ['template', 'orbit', 'deploy/helm/orbit', '--set', 'ingress.enabled=false,' +
+    'worker.enabled=true,worker.token=a,opencodeWorker.enabled=true,opencodeWorker.token=b,piWorker.enabled=true,piWorker.token=c'],
+  { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const checksums = [...result.stdout.matchAll(/checksum\/config: (\S+)/g)].map(match => match[1]);
+  assert.equal(checksums.length, 6);
+  assert.equal(new Set(checksums).size, 1);
+  assert.match(result.stdout, /^  launcher-token: "[A-Za-z0-9]{48}"$/m);
+});
+
 test('a changed dev token rolls the web proxy that injects it', () => {
   const webChecksum = (token) => {
     const result = spawnSync('helm', ['template', 'orbit', 'deploy/helm/orbit', '--set',

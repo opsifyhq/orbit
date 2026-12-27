@@ -262,7 +262,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
             config_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "baseUrl": { "type": "string", "default": "https://gitlab.com/api/v4" },
+                    "baseUrl": { "type": "string", "description": "API address of your GitLab, for example https://gitlab.com/api/v4." },
                     "cloneBaseUrl": { "type": "string", "default": "https://gitlab.com" },
                     "deliveryProfile": {
                         "type": "string",
@@ -272,7 +272,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                     "allowedProjects": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional project path (or id) allowlist for project tools and projects.list. Empty means any project the token can access."
+                        "description": "Optional project path (or id) allowlist for project tools and projects.list. Empty means any project the token can access. The work source of an agent team needs the path."
                     },
                     "defaultProject": { "type": "string", "description": "The project path an agent works in when it names none" },
                     "groupId": { "type": "string", "description": "Group path for group issues and boards; group tools may only use this group and allowedGroups" },

@@ -1,13 +1,14 @@
 # Provider UX and Harness Decoupling — Plan
 
-Status: partly shipped. Shipped: the harness can be chosen per execution and per team run
-(`harness`, with `harnessOverride` as a legacy alias), the Work wizard passes it, and the
+Status: closed. This page is a record of a plan; do not use it to learn how ORBIT works now.
+Shipped: the harness can be chosen per execution and per team run
+(`harness`, with `harnessOverride` as a legacy alias), the **Start work** page passes it, and the
 Agent Studio model field offers one provider list that sets the management mode. Not
 shipped as planned: the plan below stores the harness on the agent, but
 [ADR 0012](../decisions/0012-decouple-agent-and-harness.md) decouples it, and the
 `spec.harness` field is deprecated. Not checked against the UI: the "no providers" hint
-wording. The custom worker guide at the end matches the worker token API and environment
-variables.
+wording. To build your own worker image, use
+[Building a custom worker image](../development/deployment.md#building-a-custom-worker-image).
 Scope: Agent Studio provider selection and execution harness selection
 
 ## Problem 1: Provider management mode confusion

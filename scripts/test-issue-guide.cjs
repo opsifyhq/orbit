@@ -1,24 +1,13 @@
 // Run from the repository root with a built API, worker and production web app.
 const { chromium } = require("playwright-core");
-const { execFileSync, spawn } = require("node:child_process");
 const { createServer } = require("node:http");
 const assert = require("node:assert/strict");
-const { setTimeout: sleep } = require("node:timers/promises");
+const journey = require("./review/journey.cjs");
+const { docker } = journey;
 const api = "http://127.0.0.1:18266";
 const web = "http://127.0.0.1:13266";
-const children = [];
 const requests = [];
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const db = docker(
-  "run",
-  "--rm",
-  "-d",
-  "-p",
-  "127.0.0.1::5432",
-  "-e",
-  "POSTGRES_PASSWORD=fixture",
-  "postgres:17-alpine",
-);
+const db = journey.postgres();
 const sql = (query) =>
   docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
 const github = createServer(async (req, res) => {
@@ -35,50 +24,16 @@ const github = createServer(async (req, res) => {
     }),
   );
 });
-function start(bin, args, env) {
-  const child = spawn(bin, args, {
-    stdio: "ignore",
-    env: {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      ORBIT_OUTBOUND_ALLOWED_HOSTS: "127.0.0.1",
-      ...env,
-    },
-  });
-  children.push(child);
-  return child;
-}
-async function until(test, label) {
-  for (let i = 0; i < 150; i++) {
-    if (await test()) return;
-    await sleep(200);
-  }
-  throw Error("Timeout waiting for " + label);
-}
-async function request(path, body) {
-  const r = await fetch(
-    api + "/api/v1/" + path,
-    body === undefined
-      ? {}
-      : {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        },
-  );
-  if (!r.ok) throw Error(path + " HTTP " + r.status + " " + (await r.json()).error?.code);
-  return r.json();
-}
+const { children, start, until, created: request } = journey({
+  api,
+  home: process.env.HOME,
+  env: { PATH: process.env.PATH },
+  tries: 150,
+});
 async function main() {
   await new Promise((resolve) => github.listen(0, "127.0.0.1", resolve));
   const port = docker("port", db, "5432").split(":").pop();
-  await until(() => {
-    try {
-      return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-    } catch {
-      return false;
-    }
-  }, "postgres");
+  await until(() => journey.postgresReady(db), "postgres");
   const server = start("target/debug/orbit-api", [], {
     ORBIT_HTTP_ADDR: api.slice(7),
     ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",
@@ -144,8 +99,8 @@ async function main() {
         await until(() => sql("select count(*) from worker_heartbeats") === "1", "worker heartbeat");
       }
       await page.reload();
-      await page.locator("input[type=url]").evaluate((e) => e.focus());
-      await page.waitForFunction((value) => document.querySelector("input[type=url]")?.value === value, url);
+      await field.focus();
+      await until(async () => (await field.inputValue()) === url, "the draft after a reload");
       await page
         .getByRole("button", {
           name: width === 1280 ? "Create reader and read issue" : "Read issue",

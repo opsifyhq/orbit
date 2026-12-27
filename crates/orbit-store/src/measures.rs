@@ -213,7 +213,7 @@ impl Store {
         // Only tasks with an attempt in the window can have started in it; for those,
         // every attempt before `until` is read, so the first one and the attempts the
         // caller may not see are known.
-        let rows: Vec<AttemptRow> = sqlx::query_as(
+        let rows: Vec<AttemptRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "WITH recent AS (
                  SELECT DISTINCT COALESCE(q.owner_key, 'item:' || q.id::text) AS task
                  FROM team_runs r
@@ -230,12 +230,7 @@ impl Store {
                     CASE WHEN r.input ? 'rerunOf' THEN 'person' ELSE r.input->>'startedBy' END
                         AS started_by,
                     COALESCE(($7::uuid IS NULL OR q.team_id = $7)
-                     AND ($2::bool OR t.owner_user_id = $3
-                          OR CASE WHEN $5::bool AND t.owner_team_id IS NOT NULL
-                                  THEN t.owner_team_id = ANY($4)
-                                  ELSE t.visibility = 'org'
-                                       OR (t.visibility = 'team' AND t.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead')
-                             END), false) AS included
+                     AND {visible}, false) AS included
              FROM team_queue_items q
              JOIN agent_teams t ON t.id = q.team_id
              JOIN team_runs r ON r.input ? 'queueItemId'
@@ -243,7 +238,8 @@ impl Store {
              WHERE q.org_id = $1 AND r.created_at < $6
                AND COALESCE(q.owner_key, 'item:' || q.id::text) IN (SELECT task FROM recent)
              ORDER BY r.created_at, r.id",
-        )
+            visible = crate::access::visible("t", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)

@@ -45,7 +45,9 @@ pub struct WorkSourceDefinition {
     pub connection_id: Option<Uuid>,
 
     // GitHub target.
-    /// Expected result captured on GitHub queue starts. Declaration only. Does not gate success or labels yet.
+    /// What a run from this source has to deliver to count as done. Frozen into the run
+    /// at its start, it decides the delivery result, the issue's labels and whether the
+    /// item is tried again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_policy: Option<orbit_domain::completion::GithubCompletionPolicy>,
     /// Also run required GitHub checks on the initial checkout, before the harness.
@@ -453,8 +455,8 @@ fn github_issues_url(
     let mut url = format!(
         "{}/repos/{}/{}/issues?state=open&sort=created&direction=asc&per_page={}&page={}",
         base_url.trim_end_matches('/'),
-        encode_gitlab_segment(owner),
-        encode_gitlab_segment(repo),
+        encode_segment(owner),
+        encode_segment(repo),
         SCAN_PAGE_SIZE,
         page.max(1)
     );
@@ -464,7 +466,7 @@ fn github_issues_url(
             &source
                 .labels
                 .iter()
-                .map(|label| encode_gitlab_segment(label))
+                .map(|label| encode_segment(label))
                 .collect::<Vec<_>>()
                 .join(","),
         );
@@ -475,10 +477,6 @@ fn github_issues_url(
 /// Percent-encode everything but RFC 3986 unreserved characters (one path segment or
 /// one query value). Used for GitLab and GitHub requests alike.
 pub(crate) fn encode_segment(value: &str) -> String {
-    encode_gitlab_segment(value)
-}
-
-pub(crate) fn encode_gitlab_segment(value: &str) -> String {
     value
         .bytes()
         .map(|byte| {
@@ -534,6 +532,7 @@ pub(crate) async fn http_json(
         .await
         .map_err(|error| anyhow::anyhow!("connector request failed: {error}"))?;
     let status = response.status();
+    let throttled = is_throttled(status, response.headers());
     let payload: serde_json::Value = match orbit_security::body::json(response).await {
         Err(error @ BodyError::TooLarge) if status.is_success() => {
             anyhow::bail!("connector request failed: {error}")
@@ -547,13 +546,23 @@ pub(crate) async fn http_json(
             .and_then(serde_json::Value::as_str)
             .unwrap_or("connector API error");
         let text = format!("connector returned {status}: {message}");
-        // 408 and 429 say nothing about whether a write was applied.
-        if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+        // A timeout or a rate limit says nothing about whether a write is allowed.
+        if status.is_client_error() && status.as_u16() != 408 && !throttled {
             return Err(anyhow::Error::new(ProviderRefusal(text)));
         }
         anyhow::bail!(text);
     }
     Ok(payload)
+}
+
+/// The group of a GitLab source: its id or path, without the spaces and slashes a person
+/// may type around it.
+fn group_of(source: &WorkSourceDefinition) -> Option<&str> {
+    source
+        .group_id
+        .as_deref()
+        .map(|group| group.trim().trim_matches('/').trim())
+        .filter(|group| !group.is_empty())
 }
 
 /// Whether a GitLab group work source covers `project` (#384). A group given by path
@@ -574,12 +583,7 @@ pub(crate) fn group_includes_project(
     {
         return false;
     }
-    let Some(group) = source
-        .group_id
-        .as_deref()
-        .map(|group| group.trim().trim_matches('/'))
-        .filter(|group| !group.is_empty())
-    else {
+    let Some(group) = group_of(source) else {
         return false;
     };
     if group.chars().all(|c| c.is_ascii_digit()) {
@@ -646,11 +650,12 @@ pub(crate) fn connection_allows_target(
                 .get("allowedProjects")
                 .and_then(serde_json::Value::as_array)
         });
+    let name = |text: &str| text.trim().trim_matches('/').to_ascii_lowercase();
     match list {
         Some(list) if !list.is_empty() => list
             .iter()
             .filter_map(serde_json::Value::as_str)
-            .any(|allowed| allowed.trim().eq_ignore_ascii_case(target.trim())),
+            .any(|allowed| name(allowed) == name(target)),
         _ => true,
     }
 }
@@ -767,6 +772,18 @@ impl std::fmt::Display for PageError {
     }
 }
 
+/// Whether an answer is a rate limit, which passes. GitHub also says it with a 403, told
+/// from a refusal by its headers.
+fn is_throttled(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) -> bool {
+    let remaining = headers
+        .get("x-ratelimit-remaining")
+        .or_else(|| headers.get("ratelimit-remaining"));
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && (headers.contains_key("retry-after")
+                || remaining.is_some_and(|remaining| remaining.as_bytes() == b"0")))
+}
+
 async fn fetch_page(
     client: &orbit_security::GuardedHttp,
     url: &str,
@@ -786,10 +803,7 @@ async fn fetch_page(
             .map(str::to_owned)
     };
     let retry_after = header("retry-after");
-    let exhausted = header("x-ratelimit-remaining").or_else(|| header("ratelimit-remaining"));
-    let throttled = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || (status == reqwest::StatusCode::FORBIDDEN
-            && (retry_after.is_some() || exhausted.as_deref() == Some("0")));
+    let throttled = is_throttled(status, response.headers());
     let payload = orbit_security::body::json(response).await;
     if throttled {
         return Err(PageError::Throttled(
@@ -864,7 +878,7 @@ fn gitlab_issues_url(
         if labels.is_empty() {
             String::new()
         } else {
-            format!("&labels={}", encode_gitlab_segment(&labels))
+            format!("&labels={}", encode_segment(&labels))
         }
     );
     if let Some(project) = source
@@ -874,16 +888,14 @@ fn gitlab_issues_url(
         .filter(|v| !v.is_empty())
     {
         return Ok((
-            format!("{base}/projects/{}/{query}", encode_gitlab_segment(project)),
+            format!("{base}/projects/{}/{query}", encode_segment(project)),
             Some(project.to_string()),
         ));
     }
-    let group = source
-        .group_id
-        .as_deref()
+    let group = group_of(source)
         .ok_or_else(|| anyhow::anyhow!("GitLab work source has no groupId or project"))?;
     Ok((
-        format!("{base}/groups/{}/{query}", encode_gitlab_segment(group)),
+        format!("{base}/groups/{}/{query}", encode_segment(group)),
         None,
     ))
 }
@@ -961,7 +973,7 @@ pub async fn get_gitlab_project(
     let url = format!(
         "{}/projects/{}",
         base_url.trim_end_matches('/'),
-        encode_gitlab_segment(project)
+        encode_segment(project)
     );
     let item = http_json(client, reqwest::Method::GET, &url, token, None, "gitlab").await?;
     let id = item.get("id").and_then(serde_json::Value::as_u64);
@@ -984,7 +996,7 @@ pub async fn get_gitlab_issue(
     let url = format!(
         "{}/projects/{}/issues/{iid}",
         base_url.trim_end_matches('/'),
-        encode_gitlab_segment(project)
+        encode_segment(project)
     );
     let item = http_json(client, reqwest::Method::GET, &url, token, None, "gitlab").await?;
     Ok(gitlab_issue(&item, project, iid))
@@ -1070,16 +1082,18 @@ pub async fn change_github_labels(
             token,
             "github",
         );
-        let status = match request.send().await {
-            Ok(response) => response.status(),
+        let response = match request.send().await {
+            Ok(response) => response,
             Err(error) => anyhow::bail!("connector request failed: {error}"),
         };
+        let status = response.status();
+        let throttled = is_throttled(status, response.headers());
         if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
             changed |= status.is_success();
             continue;
         }
         let text = format!("connector returned {status} for the removal of a label");
-        if !changed && status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+        if !changed && status.is_client_error() && status.as_u16() != 408 && !throttled {
             return Err(anyhow::Error::new(ProviderRefusal(text)));
         }
         anyhow::bail!(text);
@@ -1127,7 +1141,7 @@ pub async fn update_gitlab_labels(
     let url = format!(
         "{}/projects/{}/issues/{iid}",
         base_url.trim_end_matches('/'),
-        encode_gitlab_segment(project)
+        encode_segment(project)
     );
     let mut body = serde_json::Map::new();
     if !add.is_empty() {
@@ -1165,7 +1179,7 @@ pub async fn comment_gitlab(
     let url = format!(
         "{}/projects/{}/issues/{iid}/notes",
         base_url.trim_end_matches('/'),
-        encode_gitlab_segment(project)
+        encode_segment(project)
     );
     http_json(
         client,
@@ -1479,6 +1493,10 @@ mod tests {
         assert!(group_includes_project(&by_path, "acme/team/sub/app", false));
         assert!(!group_includes_project(&by_path, "acme/teamx/app", false));
         assert!(!group_includes_project(&by_path, "other/app", true));
+        // Spaces and slashes around the path are not part of it.
+        let padded = source("gitlab", serde_json::json!({ "groupId": " /acme/team/ " }));
+        assert_eq!(group_of(&padded), Some("acme/team"));
+        assert!(group_includes_project(&padded, "acme/team/app", false));
         // A numeric group cannot be matched by path: only already-stored items pass.
         let by_id = source("gitlab", serde_json::json!({ "groupId": "42" }));
         assert!(!group_includes_project(&by_id, "acme/app", false));
@@ -1494,8 +1512,31 @@ mod tests {
     }
 
     #[test]
+    fn a_used_up_rate_limit_is_told_from_a_refusal() {
+        use reqwest::{header::HeaderMap, StatusCode};
+        let with = |name: &'static str, value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(name, value.parse().unwrap());
+            headers
+        };
+        let forbidden = |headers: &HeaderMap| is_throttled(StatusCode::FORBIDDEN, headers);
+        assert!(forbidden(&with("x-ratelimit-remaining", "0")));
+        assert!(forbidden(&with("retry-after", "30")));
+        assert!(!forbidden(&with("x-ratelimit-remaining", "41")));
+        assert!(!forbidden(&HeaderMap::new()));
+        assert!(is_throttled(
+            StatusCode::TOO_MANY_REQUESTS,
+            &HeaderMap::new()
+        ));
+        assert!(!is_throttled(
+            StatusCode::NOT_FOUND,
+            &with("x-ratelimit-remaining", "0")
+        ));
+    }
+
+    #[test]
     fn encodes_gitlab_segments() {
-        assert_eq!(encode_gitlab_segment("group/app"), "group%2Fapp");
+        assert_eq!(encode_segment("group/app"), "group%2Fapp");
     }
 
     fn local_http() -> orbit_security::GuardedHttp {

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage, type components } from "@orbit/api-client";
@@ -28,16 +28,12 @@ import {
   orgRoleLabel,
   type TeamRole,
 } from "@/lib/access";
-import { listAccessTeams } from "@/lib/access-teams";
 import { errorStatus, request, validationDetails } from "@/lib/http";
-import { useLicense, useMe } from "@/lib/queries";
+import { queryKeys, useAccessTeams, useLicense, useMe, useOidcSettings } from "@/lib/queries";
 
 import { DocLink } from "./doc-link";
 
 type OidcSettings = components["schemas"]["OidcSettings"];
-
-/** Same key as the Settings sign-in form, so a save here refreshes it (and the reverse). */
-const oidcQueryKey = ["settings", "oidc"] as const;
 
 const SIGN_IN_SETTINGS = "/settings/sign-in";
 
@@ -84,12 +80,7 @@ function sameMap(a: Record<string, string> | undefined, b: Record<string, string
  */
 export function GroupMappings() {
   const me = useMe();
-  const settings = useQuery({
-    queryKey: oidcQueryKey,
-    queryFn: () => request<OidcSettings>("/api/v1/settings/oidc"),
-    enabled: hasPermission(me.data?.permissions, "settings:write"),
-    retry: (count, error) => errorStatus(error) !== 403 && count < 2,
-  });
+  const settings = useOidcSettings(hasPermission(me.data?.permissions, "settings:write"));
   const mode = useSignInMode();
   const mayRead = me.data ? hasPermission(me.data.permissions, "settings:write") : undefined;
 
@@ -173,7 +164,7 @@ function MappingsEditor({ loaded, mode }: { loaded: OidcSettings; mode: string |
   const confirm = useConfirm();
   const me = useMe();
   const license = useLicense();
-  const teams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams });
+  const teams = useAccessTeams();
   const id = useId();
 
   const [roleRows, setRoleRows] = useState<RoleRow[]>(() => roleRowsOf(loaded));
@@ -210,7 +201,7 @@ function MappingsEditor({ loaded, mode }: { loaded: OidcSettings; mode: string |
     mutationFn: (body: Partial<OidcSettings>) =>
       request<OidcSettings>("/api/v1/settings/oidc", { method: "PUT", body: JSON.stringify({ settings: body }) }),
     onSuccess: (saved) => {
-      queryClient.setQueryData(oidcQueryKey, saved);
+      queryClient.setQueryData(queryKeys.oidcSettings, saved);
       reset(saved);
       toast.success(
         mode === "oidc" ? "Group mappings saved. They apply after the API restarts." : "Group mappings saved",

@@ -243,7 +243,6 @@ pub fn x_posts_create_input_schema() -> serde_json::Value {
             "text": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 280,
                 "description": "Post text, at most 280 X-weighted characters (URLs count as 23)."
             },
             "replyTo": {
@@ -433,7 +432,8 @@ mod tests {
         let schema = x_posts_create_input_schema();
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["required"], serde_json::json!(["text"]));
-        assert_eq!(schema["properties"]["text"]["maxLength"], 280);
+        // The limit is weighted: a URL of any length counts as 23.
+        assert!(schema["properties"]["text"].get("maxLength").is_none());
         assert!(schema["properties"]["replyTo"].is_object());
         assert!(schema["properties"]["reply"]["properties"]["in_reply_to_tweet_id"].is_object());
     }

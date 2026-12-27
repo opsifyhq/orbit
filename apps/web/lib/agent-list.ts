@@ -4,6 +4,9 @@
  * back button. The API filters; the page sorts what it loaded.
  */
 
+import { visibilityLabel, VISIBILITY_LABELS } from "./access.ts";
+import type { ListPage } from "./all-pages.ts";
+
 export type AgentStatusFilter = "current" | "attention" | "active" | "draft" | "paused" | "archived";
 export type AgentSort = "name" | "updated" | "last_run";
 
@@ -40,11 +43,10 @@ export const SORT_LABEL: Record<AgentSort, string> = {
   last_run: "Last run",
 };
 
-export const ACCESS_LABEL: Record<string, string> = { private: "Private", team: "Team", org: "Organization" };
 
 const STATUSES = new Set<string>(Object.keys(STATUS_LABEL));
 const SORTS = new Set<string>(Object.keys(SORT_LABEL));
-const ACCESS = new Set<string>(["all", ...Object.keys(ACCESS_LABEL)]);
+const ACCESS = new Set<string>(["all", ...Object.keys(VISIBILITY_LABELS)]);
 
 interface Params {
   get(name: string): string | null;
@@ -105,8 +107,8 @@ export function describeFilters(params: AgentListParams, teamName: (id: string) 
   return [
     params.q.trim() ? `“${params.q.trim()}”` : null,
     params.status !== "current" ? STATUS_LABEL[params.status] : null,
-    params.team === "none" ? "no team" : params.team !== "all" ? `team ${teamName(params.team)}` : null,
-    params.access !== "all" ? `${ACCESS_LABEL[params.access] ?? params.access} access` : null,
+    params.team === "none" ? "no access team" : params.team !== "all" ? `team ${teamName(params.team)}` : null,
+    params.access !== "all" ? `${visibilityLabel(params.access)} access` : null,
   ].filter((part): part is string => Boolean(part));
 }
 
@@ -139,10 +141,13 @@ export function sortAgents<T extends SortableAgent>(agents: readonly T[], sort: 
  * Said beside a list of agents that stops before the last one; null for a complete list. An
  * agent that such a list does not have may well exist, so nothing may be concluded from it.
  */
-export function partialAgents(
-  page: { items: readonly unknown[]; total: number; nextCursor?: string | null } | undefined,
-): string | null {
-  return page?.nextCursor ? `Only the first ${page.items.length} of ${page.total} agents are listed here.` : null;
+export function partialAgents(page: ListPage<unknown> | undefined): string | null {
+  return partialList(page, "agents");
+}
+
+/** The same sentence for another kind of item, in the plural. */
+export function partialList(page: ListPage<unknown> | undefined, noun: string): string | null {
+  return page?.nextCursor ? `Only the first ${page.items.length} of ${page.total} ${noun} are listed here.` : null;
 }
 
 /** Chosen ids the list does not have, so deleted or not visible; unknown while the list is partial. */

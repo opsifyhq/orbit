@@ -54,6 +54,7 @@ test("a stored provider round-trips through the draft without losing hidden fiel
 test("a new endpoint gets the request shape the API expects", () => {
   const config = renderConfig({ ...EMPTY_DRAFT, name: "x", baseUrl: "https://a.example/v1/", model: "m" });
   assert.equal(config.baseUrl, "https://a.example/v1");
+  assert.equal(renderConfig({ ...EMPTY_DRAFT, name: "x", baseUrl: "https://a.example/v1//", model: "m" }).baseUrl, "https://a.example/v1");
   assert.deepEqual(config.headers, {});
   assert.equal((config.compat as Record<string, boolean>).chatCompletions, true);
   assert.equal("settings" in config, false, "no empty catalog on create");

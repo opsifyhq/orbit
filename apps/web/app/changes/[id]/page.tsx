@@ -64,9 +64,13 @@ export default function ChangeProposalPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: changeKeys.lists }),
         queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
-        resourceType === "agent"
-          ? queryClient.invalidateQueries({ queryKey: queryKeys.agent(resourceId) })
-          : queryClient.invalidateQueries({ queryKey: queryKeys.skill(resourceId) }),
+        ...(resourceType === "agent"
+          ? [
+              queryClient.invalidateQueries({ queryKey: queryKeys.agent(resourceId) }),
+              queryClient.invalidateQueries({ queryKey: queryKeys.agents() }),
+            ]
+          : // The skill's own page is under the same prefix.
+            [queryClient.invalidateQueries({ queryKey: queryKeys.skills })]),
         queryClient.invalidateQueries({ queryKey: ["compare"] }),
         queryClient.invalidateQueries({ queryKey: changeKeys.skillVersions(resourceId) }),
       ]);

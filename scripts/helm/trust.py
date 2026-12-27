@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import lifecycle as lab
-from fixed_release import fixed
+from fixed_release import apply, fixed
 from probe import credential, probe
 
 name, k, run, check = lab.ns, lab.k, lab.run, lab.check
@@ -236,32 +236,14 @@ def exercise():
         "key": "roots.pem",
     }
 
-    def apply(verb):
-        lab.preflight(values)
-        run(
-            lab.h
-            + [
-                verb,
-                name,
-                str(lab.args.package.resolve()),
-                "--wait",
-                "--timeout",
-                "240s",
-                "-f",
-                "-",
-            ],
-            json.dumps(values),
-            300,
-        )
-
-    apply("install")
+    apply("install", values)
     image = json.loads(run(k + ["get", "deployment", name + "-web", "-o", "json"]))[
         "spec"
     ]["template"]["spec"]["containers"][0]["image"]
     deploy_server(image)
     marker, issued = lab.verify()
     values.setdefault("worker", {}).update(enabled=True, token=issued)
-    apply("upgrade")
+    apply("upgrade", values)
     lab.verify(marker)
     clients = [credential(host, port) for port in range(8443, 8447)]
 
@@ -284,7 +266,7 @@ def exercise():
         if step == "overlap":
             verify([True, False, False])
         values["podAnnotations"] = {"orbit.io/trust-revision": step}
-        apply("upgrade")
+        apply("upgrade", values)
         lab.verify(marker)
         verify(outcomes)
 

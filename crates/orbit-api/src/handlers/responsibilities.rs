@@ -73,7 +73,7 @@ pub struct OccurrenceQuery {
 #[serde(rename_all = "camelCase")]
 pub struct WorkDetail {
     pub work: WorkItem,
-    /// Oldest first. Empty while nothing runs a work contract.
+    /// Oldest first. Empty until the first attempt starts.
     pub attempts: Vec<WorkAttempt>,
     /// Oldest first; the first is the admission.
     pub transitions: Vec<WorkTransition>,
@@ -534,18 +534,7 @@ pub async fn get_responsibility_work(
     if work.responsibility_id != Some(id) {
         return Err(ApiError::not_found("work"));
     }
-    Ok(Json(WorkDetail {
-        attempts: state.store.list_work_attempts(auth.org_id, work_id).await?,
-        decisions: state
-            .store
-            .list_work_decisions(auth.org_id, work_id)
-            .await?,
-        transitions: state
-            .store
-            .list_work_transitions(auth.org_id, work_id)
-            .await?,
-        work,
-    }))
+    work_detail(&state, work).await
 }
 
 /// The work, for a caller who may change the responsibility it belongs to.

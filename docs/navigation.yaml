@@ -23,10 +23,10 @@
 #
 # The sections are the handbook's own order, not the app's menu (apps/web/lib/navigation.ts):
 # Build is behind Agents there, Connect behind Connections, and Workers and Access behind
-# Settings. Worker variables is documented in worker-profiles.md, the Changes screen in
-# guide/change-review.md (Build), and tool policies have no screen of their own. Files stay
-# where they are; this file only decides grouping, order and the short label shown in the
-# sidebar (`title`, defaulting to the page's first heading).
+# Settings. Worker variables is documented in worker-profiles.md and the Changes screen in
+# guide/change-review.md (Build). Files stay where they are; this file only decides grouping,
+# order and the short label shown in the sidebar (`title`, defaulting to the page's first
+# heading).
 #
 # Every Markdown page under docs/ must be listed here (planning/ is not served). A test in
 # crates/orbit-api/src/docs.rs fails when a page is missing or a listed path does not exist.

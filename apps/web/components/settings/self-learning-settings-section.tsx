@@ -15,6 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { hasPermission } from "@/lib/access";
 import { request } from "@/lib/http";
+import { UNSEEN_PROVIDER } from "@/lib/presentation";
 import { useMe, useProviders } from "@/lib/queries";
 import {
   parseSelfLearningDraft,
@@ -90,6 +91,8 @@ export function SelfLearningSettingsSection() {
     if (parsed.settings) save.mutate(parsed.settings);
   };
   const usable = (providers.data ?? []).filter((p) => p.enabled && p.kind !== "harness_managed");
+  // Kept in the list, so the field never shows another choice than the stored one.
+  const stored = providers.data?.find((p) => p.id === draft.providerId);
   return (
     <Section title="Configuration">
       <Card className="p-4 sm:p-5">
@@ -144,6 +147,15 @@ export function SelfLearningSettingsSection() {
                 onChange={(e) => update("providerId", e.target.value || null)}
               >
                 <option value="">Deterministic heuristics only</option>
+                {draft.providerId && !usable.some((p) => p.id === draft.providerId) ? (
+                  <option value={draft.providerId}>
+                    {stored
+                      ? `${stored.name} (${stored.enabled ? "cannot be used here" : "disabled"})`
+                      : providers.isSuccess
+                        ? UNSEEN_PROVIDER
+                        : "The stored provider"}
+                  </option>
+                ) : null}
                 {usable.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}

@@ -3,10 +3,13 @@
 import { useEffect, useMemo } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
-import { isNoAccessError, isPermanentClientError, isSessionError, request, unwrap } from "./http";
+import { isNoAccessError, isPermanentClientError, isSessionError, request, requestAll, unwrap } from "./http";
+import { listAccessTeams } from "./access-teams";
 import { listEnvMappings, workerProfileEnvMappings } from "./env-mappings";
 import { listOutputs } from "./outputs";
+import { fetchAllPages, LIST_PAGE } from "./all-pages";
 import { queryKeys } from "./query-keys";
+import { isTerminalStatus } from "./utils";
 import type { CatalogTool, SuggestedRule } from "./worker-tools";
 import type {
   AgentDetail,
@@ -54,7 +57,6 @@ import {
   hasActiveRunOutsideHead,
   headOutrunsPages,
   mergeRunPages,
-  TERMINAL_RUN_STATUSES,
 } from "./team-run-pages";
 
 export { unwrap };
@@ -112,6 +114,26 @@ export function useWorkerProfileEnvMappings(profileId?: string) {
     queryFn: () => workerProfileEnvMappings(profileId as string),
     enabled: Boolean(profileId),
     staleTime: 30_000,
+  });
+}
+
+/** The access teams this person may see, for filters, pickers and names. */
+export function useAccessTeams(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.accessTeams,
+    queryFn: listAccessTeams,
+    staleTime: 60_000,
+    enabled,
+  });
+}
+
+/** The stored sign-in settings. Reading them needs `settings:write`. */
+export function useOidcSettings(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.oidcSettings,
+    queryFn: async () => unwrap(await api.GET("/api/v1/settings/oidc")),
+    enabled,
+    retry: (count, error) => !isPermanentClientError(error) && count < 2,
   });
 }
 
@@ -187,24 +209,13 @@ export function useAgents(
   });
 }
 
-/** The most agents one request returns. */
-const AGENTS_PAGE = 500;
-
 /** The agents of a query, page after page up to `pages`; `nextCursor` stays set when there are more. */
-async function fetchAgentPages(query: AgentListFilters, pages: number): Promise<AgentPage> {
-  const items: AgentPage["items"] = [];
-  let cursor: string | undefined;
-  let total = 0;
-  for (let page = 0; page < pages; page += 1) {
-    const result = unwrap(
-      await api.GET("/api/v1/agents", { params: { query: { ...query, limit: AGENTS_PAGE, cursor } } }),
-    );
-    items.push(...result.items);
-    total = result.total;
-    cursor = result.nextCursor ?? undefined;
-    if (!cursor || result.items.length === 0 || items.length >= total) break;
-  }
-  return { items, total, nextCursor: cursor ?? null };
+function fetchAgentPages(query: AgentListFilters, pages?: number): Promise<AgentPage> {
+  return fetchAllPages(
+    async (cursor) =>
+      unwrap(await api.GET("/api/v1/agents", { params: { query: { ...query, limit: LIST_PAGE, cursor } } })),
+    pages,
+  );
 }
 
 /** The agents in use whose name, slug or description has `q`, read now. */
@@ -216,17 +227,13 @@ export async function findCurrentAgents(q: string): Promise<AgentPage["items"]> 
  * Every agent, for views that choose from them or look one up. Bounded at 5,000, so a very
  * large registry cannot stall the page: `partialAgents` says when some are missing.
  */
-export function fetchAllAgents(status?: string): Promise<AgentPage> {
-  return fetchAgentPages({ status }, 10);
-}
-
 export function useAllAgents(options: { status?: string; enabled?: boolean } = {}) {
   const { status, enabled = true } = options;
   return useQuery<AgentPage>({
     // Under the "agents" prefix, so every agent mutation refreshes it too.
     queryKey: queryKeys.agents(status ? { all: true, status } : { all: true }),
     enabled,
-    queryFn: () => fetchAllAgents(status),
+    queryFn: () => fetchAgentPages({ status }),
     placeholderData: (previous) => previous,
   });
 }
@@ -450,9 +457,7 @@ export function useExecution(id: string | undefined) {
     // Some status changes (picked up, cancel requested) arrive without an event on the
     // stream, so keep polling while the run is still going.
     refetchInterval: (query) =>
-      ["queued", "dispatched", "running", "awaiting_approval"].includes(query.state.data?.status ?? "")
-        ? 5_000
-        : false,
+      query.state.data && !isTerminalStatus(query.state.data.status) ? 5_000 : false,
   });
 }
 
@@ -525,7 +530,7 @@ export function useToolPolicies(enabled = true) {
 export async function createSuggestedRules(rules: readonly SuggestedRule[]): Promise<string[]> {
   const created: string[] = [];
   for (const rule of rules) {
-    unwrap(await api.POST("/api/v1/tool-policies", { body: rule.body as never }));
+    unwrap(await api.POST("/api/v1/tool-policies", { body: rule.body }));
     created.push(rule.name);
   }
   return created;
@@ -540,12 +545,17 @@ export function useHarnesses() {
   });
 }
 
+// Views look an item up in the lists below, so each is read to its end.
+
+export async function fetchProviders(): Promise<ProviderView[]> {
+  const page = await fetchAllPages(async (cursor) =>
+    unwrap(await api.GET("/api/v1/providers", { params: { query: { limit: LIST_PAGE, cursor } } })),
+  );
+  return page.items;
+}
+
 export function useProviders() {
-  return useQuery<ProviderView[]>({
-    queryKey: queryKeys.providers,
-    queryFn: async () =>
-      (unwrap(await api.GET("/api/v1/providers", { params: { query: { limit: 500 } } }))).items,
-  });
+  return useQuery<ProviderView[]>({ queryKey: queryKeys.providers, queryFn: fetchProviders });
 }
 
 export function useConnectors() {
@@ -557,12 +567,15 @@ export function useConnectors() {
   });
 }
 
+export async function fetchConnections(): Promise<ConnectionView[]> {
+  const page = await fetchAllPages(async (cursor) =>
+    unwrap(await api.GET("/api/v1/connections", { params: { query: { limit: LIST_PAGE, cursor } } })),
+  );
+  return page.items;
+}
+
 export function useConnections() {
-  return useQuery<ConnectionView[]>({
-    queryKey: queryKeys.connections,
-    queryFn: async () =>
-      (unwrap(await api.GET("/api/v1/connections", { params: { query: { limit: 500 } } }))).items,
-  });
+  return useQuery<ConnectionView[]>({ queryKey: queryKeys.connections, queryFn: fetchConnections });
 }
 
 export function useApiTokens() {
@@ -582,12 +595,15 @@ export function useWorkers({ refetchInterval = 10_000 }: { refetchInterval?: num
   });
 }
 
+export async function fetchSkills(): Promise<Skill[]> {
+  const page = await fetchAllPages(async (cursor) =>
+    unwrap(await api.GET("/api/v1/skills", { params: { query: { limit: LIST_PAGE, cursor } } })),
+  );
+  return page.items;
+}
+
 export function useSkills() {
-  return useQuery<Skill[]>({
-    queryKey: queryKeys.skills,
-    queryFn: async () =>
-      (unwrap(await api.GET("/api/v1/skills", { params: { query: { limit: 500 } } }))).items,
-  });
+  return useQuery<Skill[]>({ queryKey: queryKeys.skills, queryFn: fetchSkills });
 }
 
 export function useSkill(id: string | undefined) {
@@ -602,8 +618,7 @@ export function useSkill(id: string | undefined) {
 export function useWorkerProfiles() {
   return useQuery<WorkerProfile[]>({
     queryKey: queryKeys.workerProfiles,
-    queryFn: async () =>
-      (unwrap(await api.GET("/api/v1/worker-profiles", { params: { query: { limit: 500 } } }))).items,
+    queryFn: () => requestAll<WorkerProfile>("/api/v1/worker-profiles"),
   });
 }
 
@@ -642,8 +657,6 @@ export function useTeamQueue(teamId: string) {
   });
 }
 
-const TERMINAL_RUN = TERMINAL_RUN_STATUSES;
-
 /** One run and its steps; polls until the run is finished. */
 export function useTeamRun(runId: string) {
   return useQuery<TeamRunDetail>({
@@ -656,26 +669,9 @@ export function useTeamRun(runId: string) {
       if (isPermanentClientError(query.state.error)) return false;
       const run = query.state.data?.run;
       // Under two seconds, so a step that waits for a person shows while it is news (#989).
-      if (!run || !TERMINAL_RUN.has(run.status)) return 1_500;
+      if (!run || !isTerminalStatus(run.status)) return 1_500;
       return run.delivery?.result === "pending" ? 5_000 : false;
     },
-  });
-}
-
-/**
- * Team runs, newest first. Pass `teamId` for one team's runs: the server filters, so a
- * busy organization cannot push this team's runs out of the page.
- */
-export function useTeamRuns(
-  options: { archived?: boolean; teamId?: string; limit?: number; q?: string } = {},
-) {
-  const { archived, teamId, limit, q } = options;
-  return useQuery<TeamRun[]>({
-    queryKey: [...queryKeys.teamRuns, archived ?? "all", teamId ?? "any", limit ?? "default", q ?? ""],
-    queryFn: async () => (await listTeamRuns({ archived, teamId, limit, q })).items,
-    // Fast while something is running, slow otherwise (new runs still show up).
-    refetchInterval: (query) =>
-      query.state.data?.some((run) => !TERMINAL_RUN.has(run.status)) ? 3_000 : 15_000,
   });
 }
 
@@ -685,7 +681,7 @@ export function useTeamRuns(
  * finished: another team run on the page changes the key.
  */
 export function useTeamRunsOf(executions: readonly ExecutionRecord[]) {
-  const active = executions.some((execution) => execution.teamRunId && !TERMINAL_RUN.has(execution.status));
+  const active = executions.some((execution) => execution.teamRunId && !isTerminalStatus(execution.status));
   const ids = [...new Set(executions.flatMap((execution) => execution.teamRunId ?? []))].sort();
   return useQuery<TeamRun[]>({
     queryKey: [...queryKeys.teamRuns, "of-executions", ids],
@@ -693,20 +689,23 @@ export function useTeamRunsOf(executions: readonly ExecutionRecord[]) {
     enabled: ids.length > 0,
     placeholderData: (previous) => previous,
     refetchInterval: (query) =>
-      active || query.state.data?.some((run) => !TERMINAL_RUN.has(run.status)) ? 10_000 : false,
+      active || query.state.data?.some((run) => !isTerminalStatus(run.status)) ? 10_000 : false,
   });
 }
 
-/** Paged team runs for the registry list: the server filters and supplies the cursor. */
+/**
+ * Team runs, newest first, with the older pages that were asked for. Pass `teamId` for one
+ * team's runs: the server filters, so a busy organization cannot push them out of the page.
+ */
 export function usePagedTeamRuns(
-  options: { archived?: boolean; q?: string; limit?: number } = {},
+  options: { archived?: boolean; teamId?: string; q?: string; limit?: number } = {},
 ) {
-  const { archived, q, limit } = options;
-  const scope = [archived ?? "all", q ?? "", limit ?? 100] as const;
+  const { archived, teamId, q, limit } = options;
+  const scope = [archived ?? "all", teamId ?? "any", q ?? "", limit ?? 100] as const;
   return usePagedRuns<TeamRun>({
     pagesKey: [...queryKeys.teamRuns, "page", ...scope],
     headKey: [...queryKeys.teamRuns, "page-head", ...scope],
-    fetchPage: (cursor) => listTeamRuns({ archived, q, limit, cursor }),
+    fetchPage: (cursor) => listTeamRuns({ archived, teamId, q, limit, cursor }),
     searching: Boolean(q),
     activeMs: 3_000,
     idleMs: 15_000,

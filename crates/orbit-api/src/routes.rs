@@ -995,7 +995,7 @@ pub fn build_metrics_router(state: AppState) -> Router {
 }
 
 fn build_cors(state: &AppState) -> CorsLayer {
-    let origins = &state.auth_cors_origins();
+    let origins = &state.cors_origins;
     if origins.iter().any(|origin| origin == "*") {
         return CorsLayer::new()
             .allow_origin(Any)

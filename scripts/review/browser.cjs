@@ -1,6 +1,5 @@
 // Run from the repository root with a built API, worker and production web app.
 const { chromium } = require("playwright-core");
-const { execFileSync } = require("node:child_process");
 const { createServer } = require("node:http");
 const assert = require("node:assert/strict");
 const { setTimeout: sleep } = require("node:timers/promises");
@@ -12,8 +11,7 @@ const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbi
 process.on("exit", () => require("node:fs").rmSync(home, { recursive: true, force: true }));
 const writes = [];
 const outcomes = [];
-const docker = (...args) =>
-  execFileSync("docker", args, { encoding: "utf8" }).trim();
+const { docker, postgresReady } = require("./journey.cjs");
 // A port that stays the same when the container is restarted (#701).
 const dbPort = require("node:child_process")
   .execFileSync(process.execPath, [
@@ -213,21 +211,7 @@ const { children, start, until, created: request } = require("./journey.cjs")({
 async function main() {
   await new Promise((resolve) => github.listen(0, "127.0.0.1", resolve));
   const port = docker("port", db, "5432").split(":").pop();
-  await until(() => {
-    try {
-      return docker(
-        "exec",
-        db,
-        "pg_isready",
-        "-h",
-        "127.0.0.1",
-        "-U",
-        "postgres",
-      ).includes("accepting");
-    } catch {
-      return false;
-    }
-  }, "postgres");
+  await until(() => postgresReady(db), "postgres");
   const apiStart = (binary = "target/debug/orbit-api") =>
     start(binary, [], {
       ORBIT_HTTP_ADDR: api.slice(7),
@@ -1042,13 +1026,7 @@ async function held({ connection }) {
     const delivered = [remote.pushes(), pulls.length, writes.length];
     const attempts = (await operation("comment")).attempts;
     docker("restart", "-t", "2", db);
-    await until(() => {
-      try {
-        return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-      } catch {
-        return false;
-      }
-    }, "postgres after the restart");
+    await until(() => postgresReady(db), "postgres after the restart");
     await until(async () => {
       try {
         return (await operation("comment"))?.state === "pending";

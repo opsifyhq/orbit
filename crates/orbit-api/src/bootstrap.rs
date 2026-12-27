@@ -28,15 +28,25 @@ pub async fn initialize(
     let organization = match store.first_organization().await? {
         Some(org) => org,
         None => {
-            let org = store
+            let created = store
                 .create_organization(
                     &config.default_org_slug,
                     &config.default_org_name,
                     orbit_domain::OrganizationMode::Personal,
                 )
-                .await?;
-            tracing::info!(org_id = %org.id, slug = %org.slug, "created default organization");
-            org
+                .await;
+            match created {
+                Ok(org) => {
+                    tracing::info!(org_id = %org.id, slug = %org.slug, "created default organization");
+                    org
+                }
+                // Another replica that starts at the same time was first.
+                Err(orbit_store::StoreError::Conflict(message)) => store
+                    .first_organization()
+                    .await?
+                    .with_context(|| format!("create the default organization: {message}"))?,
+                Err(error) => return Err(error.into()),
+            }
         }
     };
 
@@ -128,8 +138,6 @@ pub async fn seed_worker_profile(
             image_tag,
             "all",
             &[],
-            None,
-            None,
             None,
             &json!({}),
             // Inline env mappings are a list; an object here broke clients reading it.

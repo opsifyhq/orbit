@@ -65,6 +65,17 @@ test('critical checks survive removal of the schema on all supported Helm versio
   }
 });
 
+test('a name too long for a Service that renders is refused, and only then', () => {
+  const name = length => 'fullnameOverride=' + 'a'.repeat(length);
+  render(chart, name(52), null);
+  render(chart, name(53), /-postgresql has 64 characters.*fullnameOverride/);
+  const external = ',postgresql.enabled=false,externalDatabase.enabled=true,externalDatabase.url=postgres://db/orbit';
+  render(chart, name(54) + external, null);
+  render(chart, name(55) + external, /-launcher has 64 characters/);
+  render(chart, name(58) + external + ',launcher.enabled=false', null);
+  render(chart, name(59) + external + ',launcher.enabled=false', /-nats has 64 characters/);
+});
+
 test('the launcher takes its own extra variables and the log format', () => {
   const launcher = values => render(chart, values, null, '', ['--show-only', 'templates/launcher.yaml']);
   const output = launcher('platform.logFormat=json,launcher.extraEnv[0].name=RUST_LOG,launcher.extraEnv[0].value=debug,extraEnv[0].name=API_ONLY,extraEnv[0].value=x');

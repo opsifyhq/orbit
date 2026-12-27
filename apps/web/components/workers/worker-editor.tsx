@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { useConfirm } from "@/components/ui/confirm";
 import { PageHeader } from "@/components/ui/page-header";
+import { useFormSection } from "@/components/ui/form-section";
 import {
   SectionCard,
   SectionPills,
@@ -28,7 +29,9 @@ import { api } from "@/lib/api";
 import { ApiError } from "@/lib/api-error";
 import { partialAgents } from "@/lib/agent-list";
 import { saveThenAccess } from "@/lib/resource-save";
-import { launchWorkerProfile, stopWorkerLaunch } from "@/lib/launcher";
+import { relaunchWorkers } from "@/lib/launcher";
+import { useEditStart } from "@/lib/use-edit-start";
+import { launchesToReplace } from "@/lib/worker-launches";
 import {
   queryKeys,
   unwrap,
@@ -62,7 +65,7 @@ import { PermissionGroups } from "./permissions-section";
 import { ResourceFields } from "./resources-section";
 import { BasicsFields, ImageFields, VersionFields } from "./runtime-section";
 import { AgentScopeFields } from "./scope-section";
-import { FormGroup, isActive } from "./shared";
+import { FormGroup } from "./shared";
 import { fieldForServerIssue, FIELD_SECTION, type ProfileField } from "@/lib/worker-profile-validation";
 import { DEFAULT_WORKER_FORM, buildProfileBody, restartFieldsChanged, valuesFromProfile } from "@/lib/worker-form";
 import { useWorkerForm, validateWorkerForm } from "./worker-form";
@@ -97,6 +100,7 @@ export function WorkerEditor({
 }) {
   const accessRef = useRef<ResourceAccessHandle>(null);
   const editing = editor.profile;
+  const startedFrom = useEditStart(editing?.updatedAt);
   const attachMappingId = editor.attachMappingId ?? null;
   const queryClient = useQueryClient();
   const newHarness = editor.harness ?? DEFAULT_WORKER_FORM.harness;
@@ -170,17 +174,17 @@ export function WorkerEditor({
       ? `Attached variable sets could not be loaded: ${errorMessage(profileEnvMappings.error)}. Saving is disabled so they are not detached.`
       : null;
 
-  const activeProfileLaunches = launches.filter(
-    (item) => editing && item.profileId === editing.id && isActive(item),
-  );
+  const activeProfileLaunches = editing ? launchesToReplace(launches, editing.id) : [];
   const needsRelaunch =
     activeProfileLaunches.length > 0 && restartFieldsChanged(editing, values, storedEnvMappingIds);
 
   // One section is on screen at a time. The URL hash remembers which, so a reload or a
   // shared link opens the same section. Opening the editor adds one history entry, so the
   // browser's Back button closes it instead of leaving the page.
-  const [active, setActive] = useState<SectionId>(editor.section ?? (attachMappingId ? "environment" : "runtime"));
-  const [focusRequest, setFocusRequest] = useState(0);
+  const { active, setActive, go: goToSection } = useFormSection<SectionId>(
+    editor.section ?? (attachMappingId ? "environment" : "runtime"),
+    null,
+  );
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the setup.
   const access = useAccessControlAvailable();
@@ -260,30 +264,12 @@ export function WorkerEditor({
   }
 
   useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
-    node?.scrollIntoView({ block: "start" });
-    // After a failed save the field to fix comes first; otherwise the section's first control.
-    const target =
-      node?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
-      node?.querySelector<HTMLElement>("input:not([type=hidden]), textarea, select");
-    target?.focus({ preventScroll: true });
-    if (target?.getAttribute("aria-invalid") === "true") target.scrollIntoView({ block: "center" });
-  }, [focusRequest, active]);
-
-  useEffect(() => {
     if (!attachMappingId) return;
     const timer = window.setTimeout(() => {
       document.getElementById("wp-reusable-mappings")?.scrollIntoView({ block: "center" });
     }, 300);
     return () => window.clearTimeout(timer);
   }, [attachMappingId]);
-
-  function goToSection(id: SectionId) {
-    setActive(id);
-    setFocusRequest((count) => count + 1);
-    window.history.replaceState(null, "", `#${id}`);
-  }
 
   const save = useMutation({
     mutationFn: async (applyNow: boolean) => {
@@ -296,7 +282,7 @@ export function WorkerEditor({
             ? unwrap(
                 await api.PATCH("/api/v1/worker-profiles/{profile_id}", {
                   params: { path: { profile_id: editing.id } },
-                  body,
+                  body: { ...body, expectedUpdatedAt: startedFrom.current ?? undefined },
                 }),
               )
             : // A new setup gets its access with the create request, never afterwards.
@@ -313,10 +299,7 @@ export function WorkerEditor({
       let relaunchError: string | null = null;
       if (applyNow) {
         try {
-          for (const item of activeProfileLaunches) {
-            await stopWorkerLaunch(item.id);
-          }
-          await launchWorkerProfile(profile.id);
+          await relaunchWorkers(activeProfileLaunches, profile.id);
         } catch (error) {
           relaunchError = errorMessage(error);
         }
@@ -344,6 +327,7 @@ export function WorkerEditor({
       void queryClient.invalidateQueries({ queryKey: ["worker-profile-env-mappings"] });
       if (!accessSaved) {
         // Stay with the choice, so saving again is all it takes.
+        startedFrom.current = profile.updatedAt;
         goToSection("sharing");
         return;
       }
@@ -589,7 +573,7 @@ export function WorkerEditor({
               title="Agents"
               description="Which agents this worker may claim. It can only claim agents that are visible to the organization or owned by this setup's team; who can see the setup does not change that."
             >
-              <AgentScopeFields form={form} agents={agents.data?.items ?? []} partial={partialAgents(agents.data)} />
+              <AgentScopeFields form={form} agents={agents} partial={partialAgents(agents.data)} />
             </FormGroup>,
           )}
 
@@ -599,9 +583,8 @@ export function WorkerEditor({
             "environment",
             <EnvironmentFields
               form={form}
-              connections={connections.data ?? []}
-              library={envMappingLibrary.data}
-              libraryLoading={envMappingLibrary.isLoading}
+              connections={connections}
+              library={envMappingLibrary}
             />,
           )}
 

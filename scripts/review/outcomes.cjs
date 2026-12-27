@@ -13,7 +13,6 @@
 //
 // Nothing here talks to a real GitHub.
 const { chromium } = require("playwright-core");
-const { execFileSync } = require("node:child_process");
 const { createServer } = require("node:http");
 const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
 const assert = require("node:assert/strict");
@@ -26,8 +25,8 @@ const ROLES = {
 };
 const home = mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
 process.on("exit", () => rmSync(home, { recursive: true, force: true }));
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
+const { docker, postgres, postgresReady } = require("./journey.cjs");
+const db = postgres();
 
 // The stand-in. `write` says how it treats the next comments; `comments` is what a person
 // would find on the issue afterwards, and `requests` is everything that arrived.
@@ -75,13 +74,7 @@ async function main() {
   await new Promise((resolve) => github.listen(0, "127.0.0.1", resolve));
   const origin = "http://127.0.0.1:" + github.address().port;
   const port = docker("port", db, "5432").split(":").pop();
-  await until(() => {
-    try {
-      return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-    } catch {
-      return false;
-    }
-  }, "postgres");
+  await until(() => postgresReady(db), "postgres");
   for (const [role, { api, web }] of Object.entries(ROLES)) {
     start("target/debug/orbit-api", [], {
       ORBIT_HTTP_ADDR: api.slice(7),

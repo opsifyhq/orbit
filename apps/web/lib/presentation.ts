@@ -172,13 +172,6 @@ export function humanizeIdentifier(value: string | null | undefined): string {
   return sentence.charAt(0).toUpperCase() + sentence.slice(1);
 }
 
-export function toolLabel(toolOrCapability: string | null | undefined): string {
-  if (!toolOrCapability) return "Tool action";
-  const bare = toolOrCapability.replace(/^(github|gitlab)_/, "");
-  const capability = bare.replace(/_/g, ".");
-  return capabilityLabel(capability);
-}
-
 function cap(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
@@ -210,3 +203,5 @@ export function cleanDescription(value: string | null | undefined): string {
 
 /** Stands for a connection that is named somewhere but not in the viewer's list. */
 export const UNSEEN_CONNECTION = "A connection you cannot see or that was deleted";
+/** The same for a model provider. */
+export const UNSEEN_PROVIDER = "A provider you cannot see or that was deleted";

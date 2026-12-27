@@ -16,7 +16,7 @@ that ORBIT verifies locally.
 | Multi-team access (teams, members, team ownership) | — | `teams` |
 | Resource sharing (private / team / organization visibility) | — | requires the `resource_permissions` signed flag |
 | Shared connections | — | planned |
-| Quotas | — | planned |
+| Quotas per organization or person | — | planned |
 | Marketplace | — | planned |
 
 Only features that actually exist are gated. The verifier still accepts the signed flags
@@ -132,11 +132,11 @@ index.
 - **Settings → License and installation**: tier, customer, expiry, days/grace left, features,
   usage and warnings ([settings](settings.md)).
 - `GET /api/v1/license` for scripts.
+- `GET /api/v1/meta` also includes a compact license block.
 
 Usage counts span every organization of the installation, so only Owners and Admins see
 them. Other roles with `settings:read` get the license status without the `usage` block
 and without the near-limit warnings that quote the counts.
-- `GET /api/v1/meta` also includes a compact license block.
 
 ## If something is wrong
 

@@ -27,6 +27,7 @@ import {
 } from "@/lib/auto-mode-settings";
 import { request } from "@/lib/http";
 import { U32_MAX } from "@/lib/number-field";
+import { UNSEEN_PROVIDER } from "@/lib/presentation";
 import { catalogOf } from "@/lib/provider-meta";
 import { useMe, useProviders } from "@/lib/queries";
 import { relativeTime } from "@/lib/utils";
@@ -114,6 +115,7 @@ export function AutoModeSection() {
           enabled: provider.enabled,
           models: catalogOf((provider as { config?: unknown }).config),
         }))}
+      providersLoaded={providers.isSuccess}
       canManage={canManage}
       status={status.data}
       statusLoading={status.isLoading}
@@ -136,6 +138,7 @@ export function AutoModeSection() {
 function AutoModeEditor({
   loaded,
   providers,
+  providersLoaded,
   canManage,
   status,
   statusLoading,
@@ -148,6 +151,7 @@ function AutoModeEditor({
 }: {
   loaded: AutoModeSettings;
   providers: Array<{ id: string; name: string; enabled: boolean; models: string[] }>;
+  providersLoaded: boolean;
   canManage: boolean;
   status: AutoModeStatus | undefined;
   statusLoading: boolean;
@@ -214,6 +218,9 @@ function AutoModeEditor({
                 onChange={(event) => update("providerId", event.target.value || null)}
               >
                 <option value="">Choose a provider</option>
+                {draft.providerId && !selectedProvider ? (
+                  <option value={draft.providerId}>{providersLoaded ? UNSEEN_PROVIDER : "The stored provider"}</option>
+                ) : null}
                 {providers.map((provider) => (
                   <option key={provider.id} value={provider.id} disabled={!provider.enabled}>
                     {provider.name}{provider.enabled ? "" : " (disabled)"}

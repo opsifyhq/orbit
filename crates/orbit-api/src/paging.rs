@@ -69,7 +69,8 @@ pub struct Page<T: ToSchema> {
 }
 
 impl<T: ToSchema> Page<T> {
-    /// Slice a (filtered, ordered) collection according to `query`.
+    /// Slice a (filtered, ordered) collection according to `query`. Of a collection the
+    /// store already limited, `total` is the number of rows in that window.
     pub fn from_vec(items: Vec<T>, query: &PageQuery, default: i64) -> Result<Self, ApiError> {
         let limit = query.limit(default)?;
         let offset = query.offset()?;
@@ -81,12 +82,6 @@ impl<T: ToSchema> Page<T> {
             next_cursor,
             total: total as i64,
         })
-    }
-
-    /// Same slicing for a collection that was already limited by the store. `total` is the
-    /// number of rows available in that store window.
-    pub fn from_window(items: Vec<T>, query: &PageQuery, default: i64) -> Result<Self, ApiError> {
-        Self::from_vec(items, query, default)
     }
 }
 

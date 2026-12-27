@@ -51,7 +51,7 @@ import {
   useOutputs,
   useSkills,
   useTeamQueue,
-  useTeamRuns,
+  usePagedTeamRuns,
   useWorkerProfiles,
 } from "@/lib/queries";
 import { deleteAgentTeam } from "@/lib/teams";
@@ -71,7 +71,7 @@ export default function AgentTeamPage() {
   // role that can change settings.
   const team = useAgentTeam(teamId);
   const canRun = useCan("executions:create", team.data?.canUse, "use");
-  const canManage = useCan("settings:write");
+  const canManage = useCan("settings:write", team.data?.canManage);
   useResourceTitle(team.data?.name, "Agent teams");
   const agents = useAllAgents();
   const skills = useSkills();
@@ -79,7 +79,7 @@ export default function AgentTeamPage() {
   const envMappings = useEnvMappings();
   const workerProfiles = useWorkerProfiles();
   const outputs = useOutputs();
-  const runs = useTeamRuns({ teamId });
+  const runs = usePagedTeamRuns({ teamId });
   const queue = useTeamQueue(teamId);
 
   // The open tab lives in the URL hash so a link or reload returns to it.
@@ -108,11 +108,6 @@ export default function AgentTeamPage() {
 
   const agent = useMemo(() => agentLookup(agents.data?.items ?? []), [agents.data]);
   const workflowAgentName = useMemo(() => (id: string) => agent(id).name, [agent]);
-  const teamRuns = useMemo(
-    // The server already filters by team; the check also covers data cached before it did.
-    () => (runs.data ?? []).filter((run) => run.teamId === teamId),
-    [runs.data, teamId],
-  );
   const pendingCount = (queue.data ?? []).filter((item) => item.status === "pending").length;
 
   if (team.isLoading) {
@@ -147,7 +142,7 @@ export default function AgentTeamPage() {
   const mappingNames = (definition.envMappingIds ?? []).map(
     (id) => envMappings.data?.find((mapping) => mapping.id === id)?.name ?? id.slice(0, 8),
   );
-  const lastRun = teamRuns[0];
+  const lastRun = runs.items[0];
 
   async function deleteTeam() {
     const confirmed = await confirm({
@@ -227,7 +222,7 @@ export default function AgentTeamPage() {
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="runs">
             Runs
-            {teamRuns.length ? <span className="tabular text-xs text-muted-foreground">{teamRuns.length}</span> : null}
+            {runs.total ? <span className="tabular text-xs text-muted-foreground">{runs.total}</span> : null}
           </TabsTrigger>
           <TabsTrigger value="queue">
             Queue
@@ -409,7 +404,7 @@ export default function AgentTeamPage() {
             <Skeleton className="h-40 rounded-xl" />
           ) : runs.isLoadingError ? (
             <LoadError title="Runs could not be loaded" query={runs} />
-          ) : !teamRuns.length ? (
+          ) : !runs.items.length ? (
             <EmptyState
               icon={<Play />}
               title="This team has not run yet"
@@ -427,7 +422,7 @@ export default function AgentTeamPage() {
           ) : (
             <Card className="overflow-hidden">
               <ul>
-                {teamRuns.map((run) => (
+                {runs.items.map((run) => (
                   <li key={run.id} className="group relative border-b last:border-b-0">
                     <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3.5 transition-colors group-hover:bg-muted/50 sm:px-5 md:grid-cols-[10.5rem_minmax(0,1fr)_6.5rem]">
                       <ExecutionStatusBadge
@@ -458,6 +453,16 @@ export default function AgentTeamPage() {
               </ul>
             </Card>
           )}
+          {runs.hasNextPage ? (
+            <Button variant="outline" loading={runs.isFetchingNextPage} onClick={() => void runs.fetchNextPage()}>
+              Load older runs
+            </Button>
+          ) : null}
+          {runs.nextPageError ? (
+            <Callout tone="danger" title="Older runs could not be loaded">
+              {errorMessage(runs.nextPageError)}
+            </Callout>
+          ) : null}
         </TabsContent>
 
         <TabsContent value="queue">

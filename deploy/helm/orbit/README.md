@@ -256,9 +256,11 @@ The disconnected profile sets all three from the bundle; see
 |---|---|---|
 | `api.replicas` | `1` | stateless; scale freely |
 | `api.port` | `8080` | |
+| `api.autoMigrate` | `true` | apply pending database migrations when the API starts |
+| `api.podDisruptionBudget.enabled` / `.minAvailable` | `false` / `1` | for two or more API replicas; see [AVAILABILITY.md](AVAILABILITY.md) |
 | `web.replicas` | `1` | |
 | `web.port` | `3000` | |
-| `platform.environment` | `development` | `production` forbids dev auth |
+| `platform.environment` | `development` | `production` forbids dev auth, the published master key and the default bundled database password. Only this exact word does: any other name is accepted and turns no check on |
 | `platform.publicBaseUrl` | `http://orbit.example.com` | used in OIDC redirects |
 | `platform.corsOrigins` | `http://orbit.example.com` | |
 | `platform.seedDemo` | `true` | demo agents on first start |
@@ -278,6 +280,7 @@ The disconnected profile sets all three from the bundle; see
 | `postgresql.enabled` | `true` | bundled single-replica PostgreSQL (test clusters) |
 | `postgresql.database` / `.user` / `.password` | `orbit` / `orbit` / `orbit` | |
 | `postgresql.storage` / `.storageClassName` | `5Gi` / `""` | |
+| `postgresql.runAsUser` / `.runAsGroup` / `.fsGroup` | `999` | the user the database runs as and the owner of its data; keep it for an existing volume |
 | `externalDatabase.enabled` | `false` | use a managed PostgreSQL instead of the bundled one |
 | `externalDatabase.url` | `""` | complete connection URL (ignored when `existingSecret` is set) |
 | `externalDatabase.existingSecret` | `""` | operator-managed Secret with the connection fields |
@@ -286,6 +289,9 @@ The disconnected profile sets all three from the bundle; see
 | `externalDatabase.sslMode` | `require` | `sslmode` for the composed URL |
 | `nats.enabled` | `true` | bundled NATS JetStream |
 | `nats.storage` / `.storageClassName` | `2Gi` / `""` | |
+| `nats.monitoring.enabled` | `false` | NATS monitoring on port 8222 of the pod, without authentication; never on the Service |
+| `nats.runAsUser` / `.runAsGroup` / `.fsGroup` | `1000` | |
+| `nats.runAsNonRoot` | `true` | has no effect: NATS always runs as non-root. Kept so that existing values files keep working |
 | `externalNats.enabled` | `false` | use an external NATS instead of the bundled one (disable `nats.enabled`) |
 | `externalNats.url` | `""` | credential-free `nats://host:port`. With `enabled`, set exactly one of `url` or `existingSecret` |
 | `externalNats.existingSecret` / `.urlKey` | `""` / `url` | Secret holding the whole connection URL (credentials included) under `urlKey`; needs `enabled` and a non-empty `urlKey` |
@@ -337,17 +343,23 @@ single executions). The settings below only apply to fixed Deployments.
 | `piWorker.enabled` | `false` | fixed Pi CLI worker |
 | `piWorker.token` | `""` | required when enabled |
 | `piWorker.auth.existingSecret` | `""` | Secret with the Pi agent directory |
+| `opencodeWorker` and `piWorker`: `.replicas` / `.concurrency` / `.harnesses` / `.workspace.sizeLimit` | `1` / `2` / `opencode` or `pi` / `2Gi` | as for `worker` |
 
 ### Launcher
 
 | Key | Default | Notes |
 |---|---|---|
 | `launcher.enabled` | `true` | Launch/Stop/Logs in the UI; default worker path |
-| `launcher.token` | `""` | internal API↔launcher token; generated and reused from the release Secret when empty |
+| `launcher.token` | `""` | internal API↔launcher token; generated and reused from the release Secret when empty. With `secrets.existingSecret`, put `launcher-token` in that Secret |
 | `launcher.authSecrets` | `orbit-opencode-auth*,orbit-pi-auth*` | harness auth Secrets a worker profile may mount (`authSecretName`): exact names or `prefix*`, comma-separated; enforced by the API and the launcher |
 | `launcher.imagePullSecret` | `""` | registry secret for launched pods; defaults to the first `imagePullSecrets` entry |
+| `launcher.tools.allowed` | `utility` | command-line tools a worker profile may add: tool names, `utility`, `infrastructure`, `all` or `none`, comma-separated |
+| `launcher.tools.image` / `.tag` | `orbit-worker-tools` / appVersion | image the launcher copies those tools from |
 | `launcher.extraEnv` | `[]` | extra env for the launcher, for example `RUST_LOG` or `ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS` |
 | `launcher.admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies limiting what the launcher ServiceAccount may create (Kubernetes 1.30+, cluster-scoped) |
+| `launcher.admissionPolicy.preinstalled` | `false` | the platform team installed these policies; see [Dynamic Jobs with platform-managed launcher safeguards](#dynamic-jobs-with-platform-managed-launcher-safeguards) |
+| `maxApprovalWaitSeconds` | `3600` | most time in total that one run may wait for approvals; then further approvals are denied. For launched and fixed workers |
+| `approvalWaitSeconds` | `900` | how long one approval request stays open; the total above still limits it |
 
 The launcher gets a namespaced Role: it may create, read and delete Pods, Deployments and
 Jobs, read Pod logs, and create and delete Secrets without reading them. The API never
@@ -357,6 +369,19 @@ Opaque `-env` Secrets, and only pods that mount the allowed harness auth Secrets
 `docs/development/kubernetes-launcher.md`). Set `launcher.token` explicitly (or provide `launcher-token` in
 `secrets.existingSecret`) when the rendered chart is committed or diffed by GitOps,
 because `helm template` cannot look up the stored token.
+
+### Control-plane MCP server
+
+Optional; see `docs/guide/control-plane-mcp.md`.
+
+| Key | Default | Notes |
+|---|---|---|
+| `mcp.enabled` | `false` | run `orbit-mcp http` from the API image |
+| `mcp.mode` | `read-only` | `operator` adds the tools that start and cancel runs; the scopes of the caller's API token still decide |
+| `mcp.replicas` / `.port` | `1` / `8091` | |
+| `mcp.ingress` | `false` | route `/mcp` on the chart's ingress host to it |
+| `mcp.allowedOrigins` | `""` | browser origins that may call it, comma-separated; any other `Origin` is refused, and native clients send none |
+| `mcp.maxOutputBytes` | `65536` | |
 
 ### License
 
@@ -394,6 +419,7 @@ not refresh in a running pod: restart the API after you replace the license. The
 | `auth.oidc.requireVerifiedEmail` | `true` | link a first login to an invited user by email only when the token has `email_verified=true` |
 | `secrets.create` / `secrets.existingSecret` | `true` / `""` | bring your own Secret in production |
 | `secrets.masterKey` | dev key | base64 32-byte AES key; replace for real deployments |
+| `secrets.masterKeySha256` | `""` | fingerprint of the master key; an upgrade with another key is refused ([SECRETS.md](SECRETS.md#protect-the-encryption-key)) |
 | `secrets.oidcClientSecret` | `""` | confidential clients only when the chart creates the Secret |
 | `vault.enabled` / `.addr` / `.existingSecret` | `false` / `""` / `""` | ORBIT does not read Vault. `enabled` sets `VAULT_ADDR` to `addr` on the API container for a sidecar or tool that expects it; `existingSecret` is kept out of launched worker pods by the launcher admission policy |
 
@@ -402,7 +428,7 @@ that Secret in OIDC mode (no inline `secrets.oidcClientSecret` needed). Fixed wo
 likewise read `worker-token`, `opencode-worker-token` or `pi-worker-token` from it when
 enabled; the chart only writes tokens into a Secret it creates itself.
 
-OIDC can also be configured at runtime under **Settings → OIDC / SSO**; stored values are
+OIDC can also be configured at runtime under **Settings → Sign-in**; stored values are
 applied on the next API start.
 
 ### Networking and reliability
@@ -416,19 +442,25 @@ applied on the next API start.
 | `ingress.annotations` | SSE-friendly nginx, bodies up to 4 MB | keep `proxy-buffering: off`, and `proxy-body-size` above `platform.bodyLimitBytes` |
 | `caCertificates.enabled` / `.secretName` / `.key` | `false` / `""` / `ca-bundle.crt` | private CA bundle for every workload |
 | `networkPolicy.enabled` | `false` | NetworkPolicies for workers, the database, NATS, the launcher and API egress; needs a CNI that enforces them |
+| `networkPolicy.worker.egressCidrs` / `.egressExcept` | every address / private, link-local and shared ranges | where workers may connect, and what is left out of it. Change both together ([NETWORK.md](NETWORK.md)) |
 | `networkPolicy.worker.extraEgress` | `[]` | extra worker egress, e.g. a private Git or model server |
-| `networkPolicy.api.extraEgress` | `[]` | extra API egress, e.g. an on-premises Exchange server used by the connection test |
+| `networkPolicy.api.extraEgress` | `[]` | extra API egress. The chart adds only DNS, the launcher and the bundled database and NATS. List an external database (without it the API does not start), external NATS, the identity provider, webhook targets, code hosts, model providers and other hosts the API calls |
 | `networkPolicy.dns.to` | `[]` | peers DNS may go to, e.g. the cluster DNS pods; empty allows port 53 to any address |
 | `networkPolicy.launcher.restrictEgress`, `.extraEgress` | `false`, `[]` | egress policy for the launcher: DNS plus the given rules (the Kubernetes API server) |
 | `networkPolicy.web.restrictEgress`, `.extraEgress` | `false`, `[]` | egress policy for the web app: DNS, orbit-api plus the given rules (the identity provider) |
 | `outbound.mode` | `open` | `allowlist`: only `outbound.allowedHosts` pass in the API and every worker; needs `networkPolicy.enabled`, a non-empty list and no worker rule for every address |
+| `outbound.allowPrivate` | `true` | allow private addresses, for example a model server or GitLab of your own |
+| `outbound.allowedHosts` | `""` | host names, addresses or ranges, comma-separated: exceptions to the blocked addresses, and the whole list in `allowlist` mode. Metadata addresses are never allowed |
+| `namespaceOnly` | `false` | refuse everything that needs cluster permissions; use [values-namespace.yaml](values-namespace.yaml) |
+| `releaseTest.enabled` | `false` | render the pod of `helm test` ([TESTS.md](TESTS.md)) |
+| `<component>.resources` | per component | requests and limits of `api`, `web`, `worker`, `opencodeWorker`, `piWorker`, `launcher`, `mcp`, `postgresql` and `nats` |
 | `serviceAccount.create` / `.name` / `.annotations` | `true` / `""` / `{}` | namespaced, no cluster-admin |
 | `podAnnotations` | `{}` | |
 | `extraEnv` | `[]` | extra env for the API and the fixed workers |
 | `podSecurityContext` / `containerSecurityContext` | non-root, read-only root | |
 | `nodeSelector` / `tolerations` / `affinity` / `topologySpreadConstraints` | `{}` / `[]` / `{}` / `[]` | every Deployment, bundled storage included; refused while `launcher.enabled=true` ([PLACEMENT.md](PLACEMENT.md)) |
 | `terminationGracePeriodSeconds` | `30` | |
-| `nameOverride` / `fullnameOverride` | `""` | |
+| `nameOverride` / `fullnameOverride` | `""` | start of every object name. A Service name has at most 63 characters, so the chart refuses a name that is too long for the components you enable |
 
 ### Monitoring (Prometheus)
 
@@ -446,7 +478,7 @@ catalogue and examples: `docs/development/observability.md`.
 | `monitoring.serviceMonitor.scheme` / `.tlsConfig` | `http` / `{}` | |
 | `monitoring.serviceMonitor.relabelings` / `.metricRelabelings` | `[]` / `[]` | |
 | `monitoring.allowWorkersOnApiPort` | `false` | with `networkPolicy.enabled`, the chart refuses `/metrics` on `api.port` without a token, because worker pods can reach that port. Set `monitoring.port` or a token, or `true` to accept the exposure |
-| `monitoring.allowFrom` | `[]` | with `networkPolicy.enabled` and `monitoring.port`: peers allowed to reach the metrics port (empty = any) |
+| `monitoring.allowFrom` | `[]` | with `networkPolicy.enabled` and `monitoring.port`: peers allowed to reach the metrics port. Empty allows any peer, but with `outbound.mode=allowlist` it allows nobody |
 
 ## Troubleshooting
 

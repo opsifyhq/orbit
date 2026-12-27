@@ -111,6 +111,47 @@ pub(crate) async fn default_base(root: &Path, cancel: &CancellationToken) -> Str
     recorded.await.unwrap_or_else(|| "main".into())
 }
 
+/// Whether HEAD is a commit made in this checkout: none of the commits that the clone
+/// brought along. Asked of every remote branch, because a shallow clone of another branch
+/// does not hold the base. False when it cannot be read.
+pub(crate) async fn has_own_commit(root: &Path, cancel: &CancellationToken) -> bool {
+    let read = async {
+        ensure_safe_repo_config(root, cancel).await?;
+        let head = object(root, "HEAD", cancel).await?;
+        let args = ["for-each-ref", "--format=%(objectname)", "refs/remotes"];
+        let cloned = inspect(root, &args, cancel).await?;
+        anyhow::Ok(!cloned.trim().is_empty() && !cloned.lines().any(|sha| sha == head))
+    };
+    read.await.unwrap_or(false)
+}
+
+/// The files that differ between two trees. A push and a combined delivery of one commit
+/// must list the same ones.
+async fn changed_paths(
+    root: &Path,
+    base: &str,
+    tree: &str,
+    cancel: &CancellationToken,
+) -> anyhow::Result<Vec<String>> {
+    let paths = inspect(
+        root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            base,
+            tree,
+            "--",
+        ],
+        cancel,
+    )
+    .await?;
+    Ok(paths.split_terminator('\0').map(String::from).collect())
+}
+
 pub(crate) async fn snapshot<P: Reviewed>(
     root: &Path,
     harness_dir: &Path,
@@ -143,23 +184,7 @@ pub(crate) async fn snapshot<P: Reviewed>(
         )
         .await?
     };
-    let paths = inspect(
-        root,
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            &base,
-            &tree,
-            "--",
-        ],
-        cancel,
-    )
-    .await?;
-    p.paths = paths.split_terminator('\0').map(String::from).collect();
+    p.paths = changed_paths(root, &base, &tree, cancel).await?;
     p.base_sha = base;
     p.head = head;
     p.tree = tree;
@@ -215,23 +240,7 @@ pub(crate) async fn snapshot_delivery<P: Reviewed>(
         cancel,
     )
     .await?;
-    let paths = inspect(
-        root,
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            &base,
-            &tree,
-            "--",
-        ],
-        cancel,
-    )
-    .await?;
-    p.paths = paths.split_terminator('\0').map(String::from).collect();
+    p.paths = changed_paths(root, &base, &tree, cancel).await?;
     p.base_sha = base;
     p.head = head;
     p.tree = tree;

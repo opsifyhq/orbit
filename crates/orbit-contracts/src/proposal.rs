@@ -1,4 +1,5 @@
-//! Immutable GitHub approval identity. Never include a patch, credentials or local paths.
+//! Immutable identity of a reviewed GitHub or GitLab change. Never include a patch, credentials or local paths.
+pub use orbit_domain::completion::branch_name;
 use orbit_domain::{canonical_checksum, ApprovalMode, ToolPolicyRule};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,24 +59,6 @@ pub fn valid_oid(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
         && id.bytes().any(|c| c != b'0')
-}
-
-pub fn branch_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 200
-        && s != "HEAD"
-        && !s.starts_with('-')
-        && !s.starts_with("refs/")
-        && !s.contains("..")
-        && s.split('/').all(|part| {
-            !part.is_empty()
-                && !part.starts_with('.')
-                && !part.ends_with('.')
-                && !part.ends_with(".lock")
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })
 }
 
 impl GitProposal {

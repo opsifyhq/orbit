@@ -19,7 +19,9 @@ version list and the checks that are required.
 
 1. Edit `versions.json`.
 2. Run `node scripts/sync-external-versions.mjs` for the generated Dockerfile/toolchain
-   pins. Node/Postgres image digests are checked but intentionally not guessed.
+   pins. For the Rust, Node and Postgres images change the tag and the digest by hand. The
+   check in step 3 compares the tags, not the digests: a new tag with the old digest passes,
+   and Docker then takes the old image.
 3. Run `node scripts/check-external-versions.mjs` and `./scripts/check-versions.sh`.
 4. After a harness update, run the suites of that harness before you change an
    `ImplementationStatus` or a “tested version” note. The table under

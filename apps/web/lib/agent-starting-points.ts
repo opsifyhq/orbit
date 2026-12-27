@@ -315,15 +315,15 @@ export function isGenericDraftName(name: string, audience: string): boolean {
 
 export type DraftBinding = { connector: string; connectionId: string; capabilities: string[] };
 
-/**
- * What "Issue to pull request" may do besides reading: comment, commit, push a branch and
- * open the request, as three reviews or as one (`repo.deliver`, #672). Merging and approving
- * are left out on purpose: the platform, not the instructions, is what keeps the agent from
- * doing them.
- */
 /** The combined request and the steps a connection must allow for it to work. */
 const DELIVER_NEEDS = ["repo.deliver", "repo.commit", "repo.push", "pulls.create", "merge_requests.create"];
 
+/**
+ * What "Issue to pull request" may do besides reading: comment, commit, push a branch and
+ * open the request, as three reviews or as one (`repo.deliver`). Merging and approving
+ * are left out on purpose: the platform, not the instructions, is what keeps the agent from
+ * doing them.
+ */
 export const CODE_WORK_CAPABILITIES: readonly string[] = [
   "issues.comment",
   "repo.commit",

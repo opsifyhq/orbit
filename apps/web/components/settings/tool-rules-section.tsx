@@ -59,7 +59,7 @@ export function ToolRulesSection() {
 
   const create = useMutation({
     mutationFn: async (body: ReturnType<typeof toolRuleBody>) =>
-      unwrap(await api.POST("/api/v1/tool-policies", { body: body as never })),
+      unwrap(await api.POST("/api/v1/tool-policies", { body })),
     onSuccess: () => {
       toast.success("Rule added");
       setForm(null);
@@ -146,7 +146,7 @@ export function ToolRulesSection() {
                   <p className="break-all text-[13px] text-muted-foreground">{toolRuleInWords(rule.matcher)}</p>
                   {rule.reason ? <p className="break-words text-[13px] text-muted-foreground">{rule.reason}</p> : null}
                 </div>
-                {canWrite ? (
+                {canWrite && rule.canManage ? (
                   <div className="flex shrink-0 items-center gap-3">
                     <Switch
                       checked={rule.enabled}

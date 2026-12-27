@@ -37,7 +37,7 @@ pub(crate) async fn provider_used_by(
             FROM agents a
             JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
             JOIN target t ON v.spec -> 'model' ->> 'provider' = t.name
-            WHERE a.org_id = $1
+            WHERE a.org_id = $1 AND a.status <> 'archived'
             UNION
             SELECT 'agent team ' || tm.name
             FROM agent_teams tm, target t
@@ -236,15 +236,13 @@ async fn agent_cascade(
             ));
         }
     }
-    // Same rule as `orbit_remove_agent_from_outputs` (migration 0140) and the legacy
-    // `outputs.agent_id` cascade.
+    // Same rule as `orbit_remove_agent_from_outputs` (migration 0140).
     let outputs: Vec<(String, bool)> = sqlx::query_as(
         r#"
         SELECT name,
-               agent_id = $2
-               OR (team_id IS NULL AND cardinality(array_remove(agent_ids, $2)) = 0)
+               team_id IS NULL AND cardinality(array_remove(agent_ids, $2)) = 0
         FROM outputs
-        WHERE org_id = $1 AND (agent_id = $2 OR $2 = ANY(agent_ids))
+        WHERE org_id = $1 AND $2 = ANY(agent_ids)
         ORDER BY name
         "#,
     )

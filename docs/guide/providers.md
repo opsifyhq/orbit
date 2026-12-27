@@ -22,17 +22,25 @@ no model to call. The mock harness needs none.
 
 3. **Connection**: enter a **Name**. For an OpenAI-compatible provider, **Fill in from**
    fills the **Base URL** for a known service, or you type the address. Enter the key
-   under **Credential**. For a harness-managed provider, pick the **Harness** and enter
-   the **Provider name in the harness**.
+   under **Credential**; ORBIT does not show it again. For a harness-managed provider, pick
+   the **Harness** and enter the **Provider name in the harness**. Only harnesses that are
+   available can be chosen. **Enabled** says whether agents may use the provider.
 4. Choose **Test connection**. It asks the endpoint for its model list and changes
    nothing. **Use these models** takes the list over into the form.
-5. **Models**: check the **Model list** and choose the **Default model**.
-6. Choose **Create provider**.
+5. **Models**: check the **Model list** (one per line) and choose the **Default model**.
+   OpenAI-compatible and Anthropic providers need one.
+6. **Limits** (not for a harness-managed provider): the context window (at least 128), the
+   most output tokens for one response and, for an OpenAI-compatible provider, what the
+   endpoint supports. A run can ask for many responses, so this does not cap a whole run.
+7. **Team & access** appears only with a license for teams and resource permissions.
+8. Choose **Create provider**.
+
+Problems are shown on the field they belong to, and the section list counts them. **Edit** on
+a provider's page opens the same form.
 
 ## Check and use it
 
-- The list shows each provider as **Reachable**, **Test failed**, **Not tested**,
-  **Enabled** (harness-managed, cannot be tested) or **Disabled**.
+- The list shows the [state of each provider](#in-the-app).
 - **Test connection** checks the model list only. It sends no prompt. See
   [Test the provider](first-real-run.md#2-test-the-provider).
 - To use the provider, name it on an agent: Agent Studio, **Model** section. See
@@ -52,7 +60,7 @@ ORBIT supports three provider kinds:
 |---|---|---|
 | `openai_compatible` | ORBIT stores an encrypted credential and injects it into the harness | vLLM, LiteLLM, gateways, OpenRouter-style endpoints |
 | `anthropic` | ORBIT stores an encrypted Anthropic API key | Native Anthropic Messages API (`/v1/messages`) |
-| `harness_managed` | The harness owns credentials (e.g. `opencode auth export`) | Provider inventories managed by OpenCode/Pi |
+| `harness_managed` | The harness owns credentials (e.g. `opencode auth export`) | Provider inventories managed by OpenCode, Pi or Claude Code |
 
 `anthropic` is resolved to the native Anthropic protocol: OpenCode uses
 `@ai-sdk/anthropic` and Pi uses `anthropic-messages`. The base URL defaults to
@@ -107,22 +115,6 @@ API answers `409` with the users in `details`, path `usedBy`); the delete also l
 worker variable sets and worker setups that name its stored credential, which **Used by**
 leaves out because disabling the provider does not affect them.
 
-**New provider** and **Edit** open the provider form, one section at a time:
-
-- **Type**: OpenAI-compatible, Anthropic or Harness-managed (fixed after creation).
-- **Connection**: for a new OpenAI-compatible provider a known service to fill in from, then
-  name, base URL (or the harness and its provider name), the write-only credential, **Test
-  connection**, and **Enabled**. Only available harnesses can be chosen; scaffolded and planned ones
-  cannot.
-- **Models**: the catalog (one per line) and the default model. OpenAI-compatible and
-  Anthropic providers need a default model.
-- **Limits**: context window (at least 128), max output tokens per response and, for OpenAI-compatible,
-  what the endpoint supports. A run can request many responses. This setting does
-  not cap total run usage. Hidden for harness-managed providers.
-- **Team & access**: only with a license for teams and resource permissions.
-
-Problems are shown on the field they belong to, and the section list counts them.
-
 ### Models
 
 `config.settings.models` is the model catalog the model fields of agents and teams offer;
@@ -163,7 +155,7 @@ metadata endpoint:
 | Cloud metadata and platform services (`169.254.169.254`, `169.254.170.2`, `169.254.170.23`, `168.63.129.16`, `100.100.100.200`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`), unspecified, multicast, broadcast, reserved | blocked | never |
 
 - `ORBIT_OUTBOUND_ALLOW_PRIVATE` (default `true`): set `false` for a strict, internet-only
-  deployment.
+  deployment. A value that is neither true nor false also blocks private ranges.
 - `ORBIT_OUTBOUND_ALLOWED_HOSTS`: comma-separated hostnames, IPs or CIDRs that are exempt,
   for example `localhost,ollama.internal,10.20.0.0/16`. Use it for a model server on the
   same host (`localhost`).

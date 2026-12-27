@@ -211,10 +211,10 @@ one of the connection URL fields (`baseUrl`, `cloneBaseUrl`, `url`, `apiServer`,
 cloud-metadata, unspecified, multicast and reserved addresses are blocked; metadata addresses can never be allowlisted.
 
 Private ranges (RFC 1918, CGNAT, IPv6 ULA) are allowed by default so self-hosted model
-  servers work. `ORBIT_OUTBOUND_ALLOW_PRIVATE=false` blocks them, and
-  `ORBIT_OUTBOUND_ALLOWED_HOSTS` lists exceptions (Helm: `outbound.*`, set on the API, the
-  launcher and every worker). The launcher and the Docker driver hand these settings to
-  the workers they start, and a worker profile cannot set them.
+servers work. `ORBIT_OUTBOUND_ALLOW_PRIVATE=false` blocks them, and
+`ORBIT_OUTBOUND_ALLOWED_HOSTS` lists exceptions (Helm: `outbound.*`, set on the API, the
+launcher and every worker). The launcher and the Docker driver hand these settings to
+the workers they start, and a worker profile cannot set them.
 
 `ORBIT_OUTBOUND_MODE=allowlist` (#707) is for disconnected sites:
 - **What passes:** only the listed hosts, in the API and every worker.

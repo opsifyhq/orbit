@@ -21,7 +21,7 @@ use crate::changes::{
     agent_snapshot, agent_version_definition, diff_snapshots, review_required_for, skill_snapshot,
     ChangeDiff, SkillContent,
 };
-use crate::error::ApiError;
+use crate::error::{ApiError, Found};
 use crate::handlers::agents::check_agent_definition;
 use crate::state::AppState;
 
@@ -702,15 +702,16 @@ async fn detail(
             .store
             .get_agent_version(auth.org_id, agent.id, proposal.base_version)
             .await
+            .found()?
         {
-            Ok(version) => {
+            Some(version) => {
                 // Only the configuration is reviewed: show both sides with the same
                 // name, description and labels.
                 let base = agent_version_definition(&agent, &version)?;
                 proposed.metadata = base.metadata.clone();
                 agent_snapshot(&base)
             }
-            Err(_) => Vec::new(),
+            None => Vec::new(),
         };
         diff_snapshots(&base_label, &base, &to_label, &agent_snapshot(&proposed))
     } else {
@@ -718,9 +719,10 @@ async fn detail(
             .store
             .get_skill_version(auth.org_id, proposal.resource_id, proposal.base_version)
             .await
+            .found()?
         {
-            Ok(version) => skill_snapshot(&SkillContent::from(&version)),
-            Err(_) => Vec::new(),
+            Some(version) => skill_snapshot(&SkillContent::from(&version)),
+            None => Vec::new(),
         };
         let proposed: SkillContent = serde_json::from_value(proposal.proposed.clone())
             .map_err(|error| ApiError::internal(format!("stored proposal is invalid: {error}")))?;

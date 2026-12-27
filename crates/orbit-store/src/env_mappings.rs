@@ -6,6 +6,40 @@ use crate::access::{binds, ResourceAccess};
 use crate::models::EnvMapping;
 use crate::{Store, StoreError, StoreResult};
 
+/// Replace the shared variable sets of a worker setup.
+pub(crate) async fn set_profile_mappings_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: Uuid,
+    profile_id: Uuid,
+    mapping_ids: &[Uuid],
+) -> StoreResult<()> {
+    sqlx::query("DELETE FROM worker_profile_env_mappings WHERE profile_id = $1")
+        .bind(profile_id)
+        .execute(&mut **tx)
+        .await?;
+    for mapping_id in mapping_ids {
+        let exists: Option<(Uuid,)> =
+            sqlx::query_as("SELECT id FROM env_mappings WHERE org_id = $1 AND id = $2")
+                .bind(org_id)
+                .bind(mapping_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        if exists.is_none() {
+            return Err(StoreError::NotFound(format!(
+                "env mapping {mapping_id} is not in this organization"
+            )));
+        }
+        sqlx::query(
+            "INSERT INTO worker_profile_env_mappings (profile_id, env_mapping_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(profile_id)
+        .bind(mapping_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub async fn list_env_mappings(
         &self,
@@ -13,19 +47,15 @@ impl Store {
         access: Option<&ResourceAccess>,
     ) -> StoreResult<Vec<EnvMapping>> {
         let (privileged, user_id, team_ids, isolation) = binds(access);
-        Ok(sqlx::query_as::<_, EnvMapping>(
+        Ok(sqlx::query_as::<_, EnvMapping>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT * FROM env_mappings m
             WHERE m.org_id = $1
-              AND ($2::bool
-                   OR m.owner_user_id = $3
-                   OR CASE WHEN $5::bool AND m.owner_team_id IS NOT NULL
-                           THEN m.owner_team_id = ANY($4)
-                           ELSE m.visibility = 'org'
-                                OR (m.visibility = 'team' AND m.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = m.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY m.name ASC
             "#,
-        )
+            visible = crate::access::visible("m", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)
@@ -132,30 +162,7 @@ impl Store {
         mapping_ids: &[Uuid],
     ) -> StoreResult<()> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM worker_profile_env_mappings WHERE profile_id = $1")
-            .bind(profile_id)
-            .execute(&mut *tx)
-            .await?;
-        for mapping_id in mapping_ids {
-            let exists: Option<(Uuid,)> =
-                sqlx::query_as("SELECT id FROM env_mappings WHERE org_id = $1 AND id = $2")
-                    .bind(org_id)
-                    .bind(mapping_id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            if exists.is_none() {
-                return Err(StoreError::NotFound(format!(
-                    "env mapping {mapping_id} is not in this organization"
-                )));
-            }
-            sqlx::query(
-                "INSERT INTO worker_profile_env_mappings (profile_id, env_mapping_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-            )
-            .bind(profile_id)
-            .bind(mapping_id)
-            .execute(&mut *tx)
-            .await?;
-        }
+        set_profile_mappings_tx(&mut tx, org_id, profile_id, mapping_ids).await?;
         tx.commit().await?;
         Ok(())
     }

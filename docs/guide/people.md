@@ -102,7 +102,7 @@ Owner ([details](../development/rbac.md)).
 - **Who can see what**: how `private`, `team` and `org` visibility combine with team roles.
 - **Sign-in group mappings**: how identity-provider groups map to an organization role
   (`roleClaim`, `groupRoles`, `syncRoles`, `requireMappedGroup`) and to access teams
-  (`teamGroups`, `autoCreateTeams`). These were API-only before. They are stored with the
+  (`teamGroups`, `autoCreateTeams`). They are stored with the
   other sign-in settings (`PUT /api/v1/settings/oidc`), so they take effect only when the
   API runs in OIDC mode and **after the API restarts** ([Settings → Sign-in](settings.md#sign-in)).
   Of these, only `groupRoles` can be changed without being an Owner; see

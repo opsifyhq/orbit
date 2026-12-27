@@ -10,18 +10,15 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<Skill>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, Skill>(
+        Ok(sqlx::query_as::<_, Skill>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT * FROM skills
             WHERE org_id = $1
-              AND ($2::bool OR owner_user_id = $3
-                   OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($4)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY lower(name), name, slug
             "#,
-        )
+            visible = crate::access::visible("skills", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)
@@ -116,13 +113,16 @@ impl Store {
             return Err(StoreError::NotFound("skill".into()));
         }
         // Proposals have no foreign key (they cover agents and skills).
-        sqlx::query(
+        for sql in [
             "DELETE FROM change_proposals WHERE org_id = $1 AND resource_type = 'skill' AND resource_id = $2",
-        )
-        .bind(org_id)
-        .bind(skill_id)
-        .execute(&mut *tx)
-        .await?;
+            "DELETE FROM self_learning_proposals WHERE org_id = $1 AND resource_type = 'skill' AND resource_id = $2",
+        ] {
+            sqlx::query(sql)
+                .bind(org_id)
+                .bind(skill_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(())
     }

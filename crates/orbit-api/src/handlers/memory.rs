@@ -185,7 +185,7 @@ async fn agent_memory_config(
 ) -> Result<MemoryConfig, ApiError> {
     let version = state.store.get_current_version(auth.org_id, agent).await?;
     let spec = crate::handlers::parse_spec(&version)?;
-    Ok(MemoryConfig::from_agent_spec(&spec))
+    Ok(MemoryConfig::from_spec(&spec.memory))
 }
 
 #[utoipa::path(get, path = "/api/v1/agents/{agent_id}/memory", tag = "agents", params(("agent_id" = Uuid, Path), MemoryListQuery), responses((status = 200, body = AgentMemoryPage)))]

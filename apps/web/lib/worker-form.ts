@@ -205,3 +205,12 @@ export function restartFieldsChanged(
     startupFields(valuesFromProfile(editing), editing, attached ?? values.envMappingIds)
   );
 }
+
+/** What else changes when a setup moves to another target. */
+export function targetChange(target: string): Partial<WorkerFormValues> {
+  return target === "kubernetes"
+    ? // Worker pods have no Docker socket, so Kubernetes always runs the process driver.
+      { target, driver: "process" }
+    : // Only Kubernetes runs replicas, and only there the form shows them.
+      { target, replicas: "1" };
+}

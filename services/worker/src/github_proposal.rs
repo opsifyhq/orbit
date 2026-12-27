@@ -62,11 +62,12 @@ async fn prepare_github(
     let resolved = repo
         .or_else(|| crate::git::input_string(&state.execution.input, "repository"))
         .or_else(|| config.default_repository.clone());
-    let mut normalized = normalize_github_args(args);
-    if !pull {
-        normalized = normalize_github_args(&json!({"repository":resolved}));
+    let (owner, name) = if pull {
+        config.repo(args)
+    } else {
+        config.repo(&json!({ "repository": resolved }))
     }
-    let (owner, name) = config.repo(&normalized).map_err(anyhow::Error::msg)?;
+    .map_err(anyhow::Error::msg)?;
     let repository = format!("{owner}/{name}");
     anyhow::ensure!(
         requested.is_none_or(|v| v.eq_ignore_ascii_case(&repository))
@@ -220,8 +221,17 @@ pub(super) async fn consume(
         }
     }
     // The approval is spent only on the project and refs the reviewer saw.
-    if let Proposal::V2(bound) = p {
-        gitlab_proposal::still_current(state, tool, bound).await?;
+    match (p, &binding.client) {
+        (Proposal::V2(bound), _) => gitlab_proposal::still_current(state, tool, bound).await?,
+        (Proposal::V1(change), ConnectorClient::Github(config)) if p.delivers() => {
+            let (base, _) =
+                github::branch(&state.http, config, &change.repository, &change.base).await?;
+            anyhow::ensure!(
+                base == change.base_sha,
+                gitlab_proposal::RecheckFailure(gitlab_proposal::DELIVERY_BASE_CHANGED)
+            );
+        }
+        _ => {}
     }
     state
         .client

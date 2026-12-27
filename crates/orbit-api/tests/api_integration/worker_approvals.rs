@@ -1597,6 +1597,8 @@ async fn git_review_reports_checks_for_the_proposed_revision_only() {
     let action = |operation: &str| {
         let args = if operation == "repo.commit" {
             json!({"message":"fix"})
+        } else if operation == orbit_contracts::proposal::DELIVER {
+            json!({"message":"fix","branch":"orbit/12","base":"main","title":"fix"})
         } else {
             json!({"branch":"orbit/12"})
         };
@@ -1679,6 +1681,48 @@ async fn git_review_reports_checks_for_the_proposed_revision_only() {
     );
     assert_eq!(shown["checks"]["applicable"], false);
     assert_eq!(shown["checks"]["items"][0]["state"], "other_revision");
+    // The starter is named only to people who may see the members.
+    let owner = app
+        .store
+        .ensure_user(org, "api@test.local", "API Test", UserRole::Owner)
+        .await
+        .unwrap();
+    for (scopes, named) in [
+        (
+            vec!["agents:read", "executions:read", "approvals:decide"],
+            false,
+        ),
+        (
+            vec![
+                "agents:read",
+                "executions:read",
+                "approvals:decide",
+                "members:read",
+            ],
+            true,
+        ),
+    ] {
+        let reader = token_with_scopes(store, org, owner.id, "reviewer", &scopes).await;
+        let (status, seen) = send(
+            &app.router,
+            auth_get(&format!("/api/v1/approvals/{}/review", push.id), &reader),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{seen}");
+        assert_eq!(!seen["requestedBy"].is_null(), named, "{seen}");
+    }
+    // Nor for a combined delivery: nothing of it is on the code host yet.
+    let deliver = store
+        .create_approval(org, id, action(orbit_contracts::proposal::DELIVER), expires)
+        .await
+        .unwrap();
+    let (status, shown) = send(
+        &app.router,
+        get(&format!("/api/v1/approvals/{}/review", deliver.id)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["checks"]["applicable"], false, "{shown}");
 }
 
 #[tokio::test]
@@ -1894,6 +1938,35 @@ async fn stop_during_inflight_tick_is_not_overwritten_by_launch() {
     assert_eq!(execution_count(&pool, agent_id).await, 1);
 }
 
+/// Restart answers the failure that a tick has just seen, so that tick's write is refused.
+#[tokio::test]
+async fn a_restart_is_not_overwritten_by_the_tick_that_saw_the_failure() {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let _serial = RUNTIME_TICK_LOCK.lock().await;
+    let pool = raw_pool().await;
+    let (runtime, agent_id, first) = runtime_with_first_execution(&app).await;
+    fail_execution(&pool, first).await;
+    app.store
+        .restart_agent_runtime(runtime.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let later = chrono::Utc::now() + chrono::Duration::seconds(300);
+    assert!(app
+        .store
+        .record_agent_runtime_failure(runtime.id, true, first, 5, "boom", later)
+        .await
+        .unwrap()
+        .is_none());
+    let row = runtime_row(&app, agent_id).await;
+    assert_eq!(
+        (row.status.as_str(), row.consecutive_failures),
+        ("running", 0)
+    );
+}
+
 #[tokio::test]
 async fn stop_during_inflight_tick_is_not_overwritten_by_backoff() {
     let Some(app) = test_app(false).await else {
@@ -1959,6 +2032,71 @@ async fn stop_during_inflight_tick_is_not_overwritten_by_backoff() {
         .unwrap();
     assert_eq!(runtime_row(&app, agent_id).await.status, "stopped");
     assert_eq!(execution_count(&pool, agent_id).await, 1);
+}
+
+/// A 24/7 agent whose session is gone starts a new one, instead of asking for the lost
+/// session until it is stopped.
+#[tokio::test]
+async fn a_runtime_whose_session_is_gone_starts_a_new_one() {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let _serial = RUNTIME_TICK_LOCK.lock().await;
+    let (_, agent_id, first) = runtime_with_first_execution(&app).await;
+    let fail = |execution: Uuid, details: Value| {
+        let app = &app;
+        async move {
+            let error = json!({ "kind": "execution_failed", "message": "no", "details": details });
+            app.store
+                .claim_execution(execution, "session-worker")
+                .await
+                .unwrap()
+                .unwrap();
+            app.store
+                .finish_execution(
+                    execution,
+                    orbit_domain::ExecutionStatus::Failed,
+                    None,
+                    Some(&error),
+                    None,
+                    Some("session-1"),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            // Once to count the failure, once to start the next run.
+            for _ in 0..2 {
+                sqlx::query("UPDATE agent_runtimes SET next_run_at = now() WHERE agent_id = $1")
+                    .bind(agent_id)
+                    .execute(app.store.pool())
+                    .await
+                    .unwrap();
+                orbit_api::background::runtime_tick(&app.state)
+                    .await
+                    .unwrap();
+            }
+            let next = runtime_row(app, agent_id).await.last_execution_id.unwrap();
+            assert_ne!(next, execution);
+            app.store.get_execution(app.org_id, next).await.unwrap()
+        }
+    };
+    // Any other failure goes on in the same session.
+    let second = fail(first, json!({})).await;
+    assert_eq!(second.session_ref.as_deref(), Some("session-1"));
+    let third = fail(
+        second.id,
+        json!({ "code": orbit_contracts::SESSION_MISSING_CODE }),
+    )
+    .await;
+    assert_eq!(third.session_ref, None);
+    let events = app
+        .store
+        .list_execution_events(app.org_id, third.id, 0, 50)
+        .await
+        .unwrap();
+    assert!(events
+        .iter()
+        .any(|event| event.message.contains("starts a new one")));
 }
 
 #[tokio::test]
@@ -3631,8 +3769,6 @@ async fn worker_launch_list_pages_over_the_visible_launches() {
                 "all",
                 &[],
                 None,
-                None,
-                None,
                 &json!({}),
                 &json!({}),
                 &json!({}),
@@ -3767,8 +3903,6 @@ async fn worker_launches_follow_profile_visibility() {
             "test",
             "all",
             &[],
-            None,
-            None,
             None,
             &json!({}),
             &json!({}),
@@ -4449,6 +4583,30 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
         .await
         .unwrap();
 
+    let own_server = orbit_security::new_secret_ref("connection");
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &own_server,
+            &orbit_security::SecretValue::new("own-server-token"),
+            "test github server connection",
+        )
+        .await
+        .unwrap();
+    let own_server = app
+        .store
+        .create_connection(
+            app.org_id,
+            github.id,
+            "Agent GitHub server",
+            &json!({ "baseUrl": "https://ghe.example.test/api/v3" }),
+            &["repo.checkout".to_string(), "repo.push".to_string()],
+            Some(&own_server),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+
     let gitlab = app
         .store
         .get_connector_by_slug(app.org_id, "gitlab")
@@ -4494,6 +4652,12 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
             alias: None,
             capabilities: vec!["repo.checkout".into()],
         },
+        orbit_domain::ConnectorBinding {
+            connector: "github".into(),
+            connection_id: Some(own_server.id),
+            alias: Some("own".into()),
+            capabilities: vec!["repo.checkout".into()],
+        },
     ];
     let (agent, version) = app
         .store
@@ -4513,8 +4677,6 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
             "0.1.0",
             "selected",
             &[agent.id],
-            None,
-            None,
             None,
             &json!({}),
             &json!([]),
@@ -4590,6 +4752,44 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
     assert!(env
         .iter()
         .any(|item| item["envVar"] == "GITLAB_TOKEN" && item["value"] == "glab-test-token"));
+    // `gh` has one login: the first connection the agent names, never the token of one
+    // server with the address of another.
+    let gh = |env: &[Value]| -> Vec<(String, String)> {
+        env.iter()
+            .filter(|item| item["envVar"].as_str().unwrap().starts_with("GH_"))
+            .map(|item| {
+                let text = |key: &str| item[key].as_str().unwrap().to_string();
+                (text("envVar"), text("value"))
+            })
+            .collect()
+    };
+    assert_eq!(gh(env), [("GH_TOKEN".into(), "gh-test-token".into())]);
+    // One marked revoked hands nothing out: the next one serves, with its own address.
+    sqlx::query("UPDATE connections SET status = 'revoked' WHERE id = $1")
+        .bind(connection.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, second) = send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{}/context", execution.id),
+            &issued.token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let mut served = gh(second["env"].as_array().unwrap());
+    served.sort();
+    assert_eq!(
+        served,
+        [
+            ("GH_HOST".into(), "ghe.example.test".into()),
+            ("GH_TOKEN".to_string(), "own-server-token".to_string()),
+        ]
+    );
     let history = app
         .store
         .dispatches(app.org_id, execution.id)
@@ -4673,8 +4873,6 @@ async fn cli_context(app: &TestApp, connections: &[(&str, Value, &str)]) -> (Sta
             "0.1.0",
             "selected",
             &[agent.id],
-            None,
-            None,
             None,
             &json!({}),
             &json!([]),
@@ -5015,8 +5213,6 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
             "selected",
             &[agent.id],
             None,
-            None,
-            None,
             &json!({}),
             &json!([]),
             &json!({}),
@@ -5189,8 +5385,6 @@ async fn a_connection_limits_what_its_agents_get() {
             "0.1.0",
             "selected",
             &ids,
-            None,
-            None,
             None,
             &json!({}),
             &json!([]),
@@ -5410,8 +5604,6 @@ async fn worker_credentials_follow_the_principals_access_and_the_runs_end() {
             "0.1.0",
             "selected",
             &[agent.id],
-            None,
-            None,
             None,
             &json!({}),
             &json!([]),
@@ -5733,8 +5925,6 @@ async fn archiving_a_live_worker_launch_is_a_conflict() {
             "0.3.0",
             "all",
             &[],
-            None,
-            None,
             None,
             &json!({}),
             &json!([]),
@@ -6293,6 +6483,107 @@ async fn worker_env_refuses_a_disabled_profile() {
     assert!(!body.to_string().contains("disabled-profile-value"));
 }
 
+/// A worker whose setup is switched off, or no longer lists the agent, takes nothing new,
+/// but finishes and reports what it holds.
+#[tokio::test]
+async fn a_disabled_setup_lets_its_worker_finish_what_it_holds() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("held-{}", Uuid::now_v7()), "harnessKind": "mock",
+                "agentScope": "selected", "agentIds": [app.agent_id],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let act = |action: &'static str| {
+        let request = post(&format!("/api/v1/worker-profiles/{id}/{action}"), json!({}));
+        send(&app.router, request)
+    };
+    assert_eq!(act("enable").await.0, StatusCode::OK);
+    let token = act("token").await.1["token"].as_str().unwrap().to_string();
+    sqlx::query(
+        "UPDATE agent_versions SET spec = jsonb_set(spec, '{resources,maxConcurrentExecutions}', '2')
+         WHERE agent_id = $1",
+    )
+    .bind(app.agent_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let run = || async {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agents/{}/executions", app.agent_id),
+                json!({ "task": "go" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    };
+    run().await;
+    let worker_id = format!("held-{}", Uuid::now_v7());
+    let held = claim_as(&app, &token, &worker_id).await.unwrap();
+    let call = |path: String, body: Value| {
+        send(
+            &app.router,
+            worker_request("POST", &path, &token, Some(body)),
+        )
+    };
+    let of_run = |path: &str| format!("/api/v1/worker/executions/{held}/{path}");
+    assert!(call(of_run("running"), json!({})).await.0.is_success());
+
+    // Another agent takes this one's place on the list, and the setup is switched off.
+    let owner = app
+        .store
+        .ensure_user(app.org_id, "api@test.local", "API Test", UserRole::Owner)
+        .await
+        .unwrap();
+    let other = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/worker-profiles/{id}"),
+            json!({ "agentIds": [other] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(act("disable").await.0, StatusCode::OK);
+    run().await;
+
+    let beat = json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+        "executions": [held] });
+    let (status, body) = call("/api/v1/worker/heartbeat".into(), beat).await;
+    assert!(status.is_success(), "{body}");
+    let event = json!({ "kind": "status", "level": "info", "message": "still here", "data": {} });
+    let (status, body) = call(of_run("events"), event).await;
+    assert!(status.is_success(), "{body}");
+    let (status, body) = call(
+        of_run("complete"),
+        json!({ "status": "succeeded", "output": { "text": "done" } }),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let ended = app.store.get_execution(app.org_id, held).await.unwrap();
+    assert_eq!(ended.status, "succeeded");
+
+    // Nothing new, and no variables.
+    let (status, _) = call(
+        "/api/v1/worker/claim".into(),
+        json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "local" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
 /// A worker profile's env names follow the launcher's rule (a letter or `_`, then
 /// letters, digits or `_`), so a name the launcher would refuse at start is refused when
 /// the profile is saved.
@@ -6399,8 +6690,6 @@ async fn a_selected_scope_with_no_agents_serves_no_agent() {
             "0.1.0",
             "selected",
             &[],
-            None,
-            None,
             None,
             &json!({}),
             &json!([]),
@@ -8763,8 +9052,6 @@ async fn live_launch_for_worker(
             "all",
             &[],
             None,
-            None,
-            None,
             &json!({}),
             &json!({}),
             &json!({}),
@@ -9067,6 +9354,12 @@ async fn bootstrap_output_at(public_base_url: &str) -> Option<Value> {
     app.state.worker_api_url = "http://orbit-api.orbit.svc:8080".into();
     app.router = build_router(app.state.clone());
     let profile = d2_profile(&app, &format!("address-{}", Uuid::now_v7())).await;
+    sqlx::query("UPDATE worker_profiles SET env = $2 WHERE id = $1")
+        .bind(profile)
+        .bind(json!({ "HTTPS_PROXY": "http://proxy.example.test:3128" }))
+        .execute(app.store.pool())
+        .await
+        .unwrap();
     app.store
         .set_worker_profile_enabled(app.org_id, profile, true)
         .await
@@ -9113,6 +9406,9 @@ async fn bootstrap_output_uses_the_public_address() {
     );
     let notes = body["notes"].to_string();
     assert!(notes.contains("https://orbit.example.com"), "{notes}");
+    // The setup's fixed variables are named, without their values.
+    assert!(notes.contains("HTTPS_PROXY"), "{notes}");
+    assert!(!body.to_string().contains("proxy.example.test"), "{body}");
 }
 
 /// A public address on loopback is the one case where a container needs the Docker
@@ -9360,6 +9656,54 @@ async fn a_polling_worker_keeps_authority_until_the_launcher_finishes_draining()
     let (status, body) = stopping.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(launch_token_revoked(&app, &launch).await);
+    for action in ["worker_launch.started", "worker_launch.stopped"] {
+        let (rows, _) = app
+            .store
+            .list_audit_logs(app.org_id, 50, None, Some(action))
+            .await
+            .unwrap();
+        assert!(
+            rows.iter().any(|row| row.target_id == Some(launch.id)),
+            "{action}"
+        );
+    }
+}
+
+/// Every open Workers page asks for the list every few seconds. The launcher is asked for a
+/// worker's state only when nobody did so a moment ago.
+#[tokio::test]
+async fn the_launch_list_does_not_ask_the_launcher_again_at_once() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let launch = live_launch_for_worker(&app, "listed-worker", "docker").await;
+    let mut state = app.state.clone();
+    state.launcher_url = Some(mock_launcher_status(json!({ "status": "stopped" })).await);
+    state.launcher_token = Some("launcher-token".into());
+    let router = build_router(state);
+    let list = || async {
+        let (_, page) = send(&router, get("/api/v1/worker-launches?includeInactive=true")).await;
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == launch.id.to_string())
+            .expect("the launch is listed")["status"]
+            .clone()
+    };
+    assert_eq!(list().await, "running");
+    let one = format!("/api/v1/worker-launches/{}", launch.id);
+    let (_, shown) = send(&app.router, get(&one)).await;
+    assert_eq!(shown["singleExecution"], false, "{shown}");
+    sqlx::query(
+        "UPDATE worker_launches SET created_at = now() - interval '1 hour', \
+             updated_at = now() - interval '11 seconds' WHERE id = $1",
+    )
+    .bind(launch.id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(list().await, "stopped");
 }
 
 /// #950: a status read while the launcher is still creating the workload finds nothing. It

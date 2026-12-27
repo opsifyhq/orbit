@@ -3,6 +3,7 @@
 import { errorMessage } from "@orbit/api-client";
 
 import { API_BASE_URL, getAccessToken, setAccessToken } from "./api.ts";
+import { fetchAllPages, listPagePath, type ListPage } from "./all-pages.ts";
 import { ApiError, networkError } from "./api-error.ts";
 import { permissionMessage } from "./permission-message.ts";
 
@@ -174,6 +175,11 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new ApiError(response.status, "The API returned a response that is not valid JSON.");
   }
+}
+
+/** Every item of the list at `path`, for views that choose from it or look one up. */
+export async function requestAll<T>(path: string): Promise<T[]> {
+  return (await fetchAllPages((cursor) => request<ListPage<T>>(listPagePath(path, cursor)))).items;
 }
 
 /**

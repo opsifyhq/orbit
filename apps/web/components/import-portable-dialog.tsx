@@ -251,8 +251,8 @@ export function ImportPortableButton({
           <DialogHeader>
             <DialogTitle>Import from file</DialogTitle>
             <DialogDescription>
-              Agents, skills, connections, model providers, worker setups and agent teams, as YAML or
-              JSON, or a SKILL.md. Several documents in one file are imported together. Files never
+              Agents, skills, connections, model providers, worker setups, agent teams, triggers and
+              tool policies, as YAML or JSON, or a SKILL.md. Several documents in one file are imported together. Files never
               contain credentials: set them on the resource afterwards.
             </DialogDescription>
           </DialogHeader>

@@ -11,7 +11,6 @@
 // The one write to the database stores a team as a release before #699 would have: with
 // an enabled work source that names a board.
 const { chromium } = require("playwright-core");
-const { execFileSync } = require("node:child_process");
 const { createServer } = require("node:http");
 const assert = require("node:assert/strict");
 const { setTimeout: sleep } = require("node:timers/promises");
@@ -23,8 +22,8 @@ const PROJECT = "sample/platform/docs";
 // (a netrc, an SSH key, a CLI login) takes no work under a completion policy (#703).
 const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
 process.on("exit", () => require("node:fs").rmSync(home, { recursive: true, force: true }));
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
+const { docker, postgres, postgresReady } = require("./journey.cjs");
+const db = postgres();
 
 // The stand-in: one project with issues, served under /api/v4.
 const issues = new Map();
@@ -92,13 +91,7 @@ const { children, start, until, request, created } = require("./journey.cjs")({
 async function main() {
   await new Promise((resolve) => gitlab.listen(0, "127.0.0.1", resolve));
   const port = docker("port", db, "5432").split(":").pop();
-  await until(() => {
-    try {
-      return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-    } catch {
-      return false;
-    }
-  }, "postgres");
+  await until(() => postgresReady(db), "postgres");
   start("target/debug/orbit-api", [], {
     ORBIT_HTTP_ADDR: api.slice(7),
     ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",

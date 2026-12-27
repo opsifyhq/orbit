@@ -334,6 +334,16 @@ fn validate_files(files: &serde_json::Value) -> Result<(), Vec<ValidationIssue>>
             ));
             continue;
         }
+        // The instructions and the settings of the skill are stored and reviewed on their
+        // own; a bundled file with their name would take their place in the workspace.
+        let plain = path.trim_start_matches("./").replace("//", "/");
+        if plain.eq_ignore_ascii_case("SKILL.md") || plain.eq_ignore_ascii_case("skill.yaml") {
+            issues.push(ValidationIssue::new(
+                format!("files.{path}"),
+                "this name is reserved; edit the skill's own content instead",
+            ));
+            continue;
+        }
         let is_script = path.starts_with("scripts/") || path.contains("/scripts/");
         if is_script {
             let has_allowed_ext = allowed_script_exts.iter().any(|ext| path.ends_with(ext));

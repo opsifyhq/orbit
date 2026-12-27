@@ -9,15 +9,15 @@ import {
   deleteWorkerLaunch,
   unarchiveWorkerLaunch,
   launchWorkerProfile,
+  relaunchWorkers,
   stopWorkerLaunch,
   workerLaunchLogs,
 } from "@/lib/launcher";
 import { queryKeys, unwrap } from "@/lib/queries";
-import { isLauncherUnreachable } from "@/lib/worker-launches";
+import { isLauncherUnreachable, launchesToReplace } from "@/lib/worker-launches";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 import { errorMessage } from "@orbit/api-client";
 
-import { isActive } from "./shared";
 
 /** Launch, relaunch, stop, archive, enable/disable, delete and logs for worker profiles and launches. */
 export function useWorkerActions(launchList: WorkerLaunch[]) {
@@ -56,13 +56,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
   });
 
   const relaunch = useMutation({
-    mutationFn: async (profileId: string) => {
-      const active = launchList.filter((item) => item.profileId === profileId && isActive(item));
-      for (const item of active) {
-        await stopWorkerLaunch(item.id);
-      }
-      return launchWorkerProfile(profileId);
-    },
+    mutationFn: (profileId: string) => relaunchWorkers(launchesToReplace(launchList, profileId), profileId),
     onSuccess: () => {
       toast.success("Relaunch requested");
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches });

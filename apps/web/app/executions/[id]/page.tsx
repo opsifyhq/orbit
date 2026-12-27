@@ -63,7 +63,7 @@ import { gitReview } from "@/lib/approval-arguments";
 import { whoDecides } from "@/lib/role-can";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { guaranteeWait } from "@/lib/readiness";
-import { actionMarkers, continuedRunId, hasOutput, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
+import { actionMarkers, continuedRunId, hasOutput, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, streamWanted, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
 
 /** Reasons the runtime stopped a worker container; the run's outcome is unknown. */
 const WORKER_TERMINATION_CODES = ["worker_oom", "worker_evicted", "worker_exited", "worker_lost"];
@@ -123,14 +123,16 @@ function ExecutionDetail() {
   const terminalFromRest = executionQuery.data
     ? isTerminalStatus(executionQuery.data.status)
     : false;
-  const live = useExecutionStream(executionId, {
-    // A finished run needs no live connection, unless its history was too long to read
-    // in full: then the stream replays the rest and closes. When the history of a finished
-    // run fails to load, the timeline offers to try again.
-    enabled:
-      !eventsQuery.isLoading && (!terminalFromRest || eventsQuery.data?.complete === false),
-    afterSeq: fetchedThrough,
+  // When the history of a finished run fails to load, the timeline offers to try again.
+  const streamOpenedFor = useRef<string | null>(null);
+  const streamed = streamWanted({
+    historyLoading: eventsQuery.isLoading,
+    historyComplete: eventsQuery.data?.complete,
+    ended: terminalFromRest,
+    opened: streamOpenedFor.current === executionId,
   });
+  if (streamed) streamOpenedFor.current = executionId;
+  const live = useExecutionStream(executionId, { enabled: streamed, afterSeq: fetchedThrough });
   const workers = useWorkers();
   const readiness = useWorkerReadiness();
   // The agent's limit refused "Run again"; it stays on the page with the run in the way.
@@ -396,10 +398,9 @@ function ExecutionDetail() {
     { actionNotDone: execution.actionNotDone, actionUnknown: execution.actionUnknown || actions.unknown.length > 0 },
     active,
   );
-  // A long history is read by the stream: only its end says that nothing else was done.
-  const historyRead =
-    !active &&
-    Boolean(eventsQuery.data?.complete || (live.execution && isTerminalStatus(live.execution.status)));
+  // What the page read first can stop before the run did, or before a long history ends. With
+  // a stream, only its end says that nothing else was done.
+  const historyRead = !active && Boolean(streamed ? live.done : eventsQuery.data?.complete);
   const counts = actionCounts(actions, historyRead);
 
   const waitedForApproval = events.some((event) => /^approval requested/.test(event.message));

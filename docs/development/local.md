@@ -50,7 +50,8 @@ have a real model do the work, continue with
 Run the command again at any time. Each time it checks the installation with one new demo
 run that waits for approval. Up to three demo runs can wait at once. Run one installation
 per checkout. If you removed the demo data or changed the stack so that "Demo: Notes
-Keeper" is gone, use the manual commands in Part 2.
+Keeper" is gone, the command stops and says so. Reset with `down -v` to get it back, or
+[start the stack by hand](#start-the-stack-by-hand) without the demo run.
 
 ### What runs
 
@@ -93,7 +94,7 @@ The command says what went wrong. The common cases:
 | Message | What to do |
 |---|---|
 | "API unavailable. Check database and API logs." | Look at the logs: `docker compose --env-file .env -f deploy/compose/compose.yaml logs api db` |
-| "The demo agent "Demo: Notes Keeper" is missing. ..." | The database was not seeded, was seeded by an older release, or the demo data was removed. Reset with `down -v` and run the command again, or use the manual commands in Part 2. |
+| "The demo agent "Demo: Notes Keeper" is missing. ..." | The database was not seeded, was seeded by an older release, or the demo data was removed. Reset with `down -v` and run the command again, or [start the stack by hand](#start-the-stack-by-hand) without the demo run. |
 | "The demo run did not ask for approval. Check the worker and its token. ..." | The token in `.env` is stale, usually after a reset. Remove the `ORBIT_WORKER_TOKEN` line and run the command again. |
 | "The demo agent is at its limit: ..." | Three demo runs wait already, or the agent started 60 runs this hour. Decide the waiting ones on the Approvals page, then run the command again. |
 | "Expected a regular file at .env. Move it aside and retry." | `.env` is a link or a folder. Move it away. |
@@ -141,7 +142,22 @@ bringing the stack down so Docker can remove the network. Native launchers
 without this setting keep the default Docker network. Run
 `./scripts/check-compose.sh` to check the rendered defaults.
 
-To rebuild the images after a code change:
+#### Start the stack by hand
+
+Compose loads the file only when `ORBIT_WORKER_TOKEN` has a value, and the API issues that
+token. `./scripts/start-local.py` solves this in four steps; do the same when you start a
+changed stack yourself:
+
+1. Set `ORBIT_WORKER_TOKEN` to a placeholder for this one command, build the images and start
+   only `db`, `nats` and `api`.
+2. Wait until http://localhost:8080/readyz answers.
+3. Issue a worker token, as in terminal 2
+   [below](#fast-iteration-without-rebuilding-rust-images), and add it to `.env` as the line
+   `ORBIT_WORKER_TOKEN=<token>`.
+4. Start all services.
+
+#### Rebuild after a code change
+
 
 ```bash
 docker compose --env-file .env -f deploy/compose/compose.yaml build api worker web
@@ -182,7 +198,7 @@ ORBIT_API_URL=http://localhost:8080 ORBIT_WORKER_TOKEN="$TOKEN" \
 pnpm install && pnpm --filter @orbit/web dev   # terminal 3 (http://localhost:3000)
 ```
 
-Workers no longer need `ORBIT_DATABASE_URL`, `ORBIT_NATS_URL` or `ORBIT_MASTER_KEY`.
+Workers need no database, NATS or master key setting.
 For Compose set `ORBIT_WORKER_TOKEN` in `.env` (see `.env.example`). The optional
 launcher runs with the Docker socket (its port is not published on the host; the API
 reaches it over the Compose network) and exposes Launch/Stop/Logs in Workers:
@@ -192,10 +208,10 @@ docker compose --env-file .env -f deploy/compose/compose.yaml up -d launcher api
 ```
 
 Worker profiles launched from the Compose stack default to the locally built `:dev`
-images (`orbit-worker:dev`, `orbit-worker-opencode:dev`, `orbit-worker-pi:dev`) instead of
-pulling published ones: the API defaults `ORBIT_IMAGE_TAG` to `dev`, and the launcher's
+images (`orbit-worker:dev`, `orbit-worker-opencode:dev`, `orbit-worker-pi:dev`,
+`orbit-worker-claude:dev`) instead of pulling published ones: the API defaults `ORBIT_IMAGE_TAG` to `dev`, and the launcher's
 default `ORBIT_LAUNCHER_IMAGE_ALIASES` strips the published image prefix. Compose builds
-`orbit-worker:dev`; build and tag the OpenCode or Pi worker image as `:dev` before
+`orbit-worker:dev`; build and tag the OpenCode, Pi or Claude Code worker image as `:dev` before
 launching a profile for those harnesses. Set either variable in `.env` to launch other
 images.
 

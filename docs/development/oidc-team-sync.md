@@ -21,6 +21,8 @@ ORBIT_OIDC_TEAM_GROUPS='{"platform":"platform:member"}'
 ```
 
 - Values are `access-team-slug:role`, role `lead|member|viewer`.
+- One group can map to several teams here. The settings page shows one team per group; saving
+  other sign-in settings there keeps the others as long as the mapping itself is not changed.
 - Sync runs on authenticated OIDC requests and is additive: it never removes a membership
   and never lowers a role. It writes only when the user is missing from a mapped team or
   has a lower role than the mapping grants, so unchanged claims cost no writes.

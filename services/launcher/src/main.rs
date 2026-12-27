@@ -786,7 +786,8 @@ fn with_tools_path(command: Vec<String>) -> Vec<String> {
 
 /// Docker volume holding one set of tools from one tools image. Launches with the same
 /// set share it read-only, so it is filled once and never removed while in use; unused
-/// ones carry the `orbit.worker-tools` label for `docker volume prune`.
+/// ones are removed with
+/// `docker volume prune --all --filter label=orbit.worker-tools=true`.
 fn docker_tools_volume(image: &str, tools: &[String]) -> String {
     // FNV-1a: stable across builds, unlike `DefaultHasher`.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -929,10 +930,6 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
         args.push(format!("ORBIT_TOOLS_VOLUME={volume}"));
         tools_volume = Some(volume);
     }
-    let command = "mkdir -p \"$HOME/.local/share/opencode\"; \
-         if command -v opencode >/dev/null 2>&1 && [ -f /seed/auth-export.json ]; then \
-           opencode auth import --standalone /seed/auth-export.json || true; \
-         fi; exec /usr/local/bin/orbit-worker";
     if request.harness_kind == "opencode" {
         // A launcher running in a container must pass the host path used by the Docker
         // daemon; a native launcher can use the path it can see directly.
@@ -972,7 +969,7 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
     } else {
         String::new()
     };
-    args.push(format!("{path_prefix}{command}"));
+    args.push(format!("{path_prefix}{OPENCODE_SIGN_IN_COMMAND}"));
     // When the API has given up, no container may start for this launch any more.
     let output = Command::new(&state.docker)
         .args(&args)
@@ -995,6 +992,12 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
         termination: None,
     })
 }
+
+/// Starts a worker after importing the mounted OpenCode sign-in, when there is one.
+const OPENCODE_SIGN_IN_COMMAND: &str = "mkdir -p \"$HOME/.local/share/opencode\"; \
+    if command -v opencode >/dev/null 2>&1 && [ -f /seed/auth-export.json ]; then \
+    opencode auth import --standalone /seed/auth-export.json || true; \
+    fi; exec /usr/local/bin/orbit-worker";
 
 async fn docker_exists(state: &AppState, name: &str) -> bool {
     Command::new(&state.docker)
@@ -1024,7 +1027,19 @@ fn unreadable_status(name: String, error: impl std::fmt::Display) -> LaunchStatu
     }
 }
 
-async fn docker_status(state: &AppState, name: &str) -> LaunchStatus {
+fn stopped_status(name: String) -> LaunchStatus {
+    LaunchStatus {
+        status: "stopped".into(),
+        runtime_id: Some(name),
+        worker_id: None,
+        error: None,
+        termination: None,
+    }
+}
+
+/// The state of a container; `None` when Docker says that it does not exist, an error when
+/// Docker could not be asked.
+async fn docker_status(state: &AppState, name: &str) -> Result<Option<LaunchStatus>, String> {
     let output = match Command::new(&state.docker)
         .args([
             "inspect",
@@ -1036,19 +1051,13 @@ async fn docker_status(state: &AppState, name: &str) -> LaunchStatus {
         .await
     {
         Ok(output) => output,
-        Err(error) => return unreadable_status(name.into(), error),
+        Err(error) => return Err(error.to_string()),
     };
     if !output.status.success() {
         if !docker_not_found(&output) {
-            return unreadable_status(name.into(), String::from_utf8_lossy(&output.stderr).trim());
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
         }
-        return LaunchStatus {
-            status: "stopped".into(),
-            runtime_id: Some(name.into()),
-            worker_id: None,
-            error: None,
-            termination: None,
-        };
+        return Ok(None);
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     // The free-text daemon error is last so a `|` inside it cannot shift the other fields.
@@ -1074,12 +1083,30 @@ async fn docker_status(state: &AppState, name: &str) -> LaunchStatus {
         restart_count,
         finished_at,
     });
-    LaunchStatus {
+    Ok(Some(LaunchStatus {
         status: mapped.status.into(),
         runtime_id: Some(name.into()),
         worker_id: None,
         error: mapped.error,
         termination: mapped.termination,
+    }))
+}
+
+/// [`docker_status`] of a launch: its container, or one of an older launcher with the
+/// legacy short name and this launch's label.
+async fn docker_launch_status(
+    state: &AppState,
+    launch_id: Uuid,
+) -> Result<Option<LaunchStatus>, String> {
+    if let Some(status) = docker_status(state, &pod_name(launch_id)).await? {
+        return Ok(Some(status));
+    }
+    let legacy = legacy_pod_name(launch_id);
+    match docker_launch_label(state, &legacy).await {
+        Some(label) if label_matches_launch(&label, launch_id) => {
+            docker_status(state, &legacy).await
+        }
+        _ => Ok(None),
     }
 }
 
@@ -1285,7 +1312,7 @@ async fn launch_kubernetes(
     }
     let tools_image = tools_for_launch(state, request)?;
     let name = pod_name(request.launch_id);
-    let secret_name = format!("{name}-env");
+    let secret_name = env_secret_name(&name);
     let (mut env, secret_data) = kubernetes_env(request, &secret_name, &state.outbound_env)?;
     let mut command = vec!["/usr/local/bin/orbit-worker".to_string()];
     let mut mounts = vec![json!({ "name": "tmp", "mountPath": "/tmp" })];
@@ -1344,7 +1371,7 @@ async fn launch_kubernetes(
             command = vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "mkdir -p \"$HOME/.local/share/opencode\"; if command -v opencode >/dev/null 2>&1 && [ -f /seed/auth-export.json ]; then opencode auth import --standalone /seed/auth-export.json || true; fi; exec /usr/local/bin/orbit-worker".into(),
+                OPENCODE_SIGN_IN_COMMAND.into(),
             ];
         }
     } else if request.harness_kind == "pi" {
@@ -1437,7 +1464,7 @@ async fn launch_kubernetes(
         })
     } else {
         // Long-lived workers run as a Deployment so Kubernetes recreates them after node
-        // drains, evictions or maintenance. The worker id is stable across restarts.
+        // drains, evictions or maintenance.
         json!({
             "apiVersion": "apps/v1",
             "kind": "Deployment",
@@ -1453,36 +1480,25 @@ async fn launch_kubernetes(
         })
     };
 
-    // Clean up any previous incarnation (including legacy Pods from older launchers).
-    // One process for the same four exact names keeps bursts inside the API's
-    // request budget without asking for list or read access to Secrets.
-    {
-        let (_slot, mut command) = state.kubectl_command().await;
-        let _ = command
-            .args(["-n", &state.namespace, "delete"])
-            .arg(format!("deployment/{name}"))
-            .arg(format!("job/{name}"))
-            .arg(format!("pod/{name}"))
-            .arg(format!("secret/{secret_name}"))
-            .arg("--ignore-not-found")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-    }
     // The workload goes first and the Secret follows with its owner reference already
-    // set, so Kubernetes deletes it with the workload (stop, relaunch, Job TTL). The
+    // set, so Kubernetes deletes it with the workload (stop, Job TTL). The
     // launcher has no `get` on Secrets, and `kubectl patch` needs one, so the reference
     // cannot be added afterwards. Pods wait for the Secret (the kubelet retries
     // `secretKeyRef`s). Manifests are piped on stdin, never passed as arguments.
     kubectl_create(state, &manifest).await?;
-    let owner = match workload_owner_reference(state, &manifest, &name).await {
-        Ok(owner) => Some(owner),
-        Err(error) => {
-            tracing::warn!(%error, "could not read the workload uid; the worker env Secret is deleted with the next relaunch instead");
-            None
+    let mut owner = workload_owner_reference(state, &manifest, &name).await;
+    for _ in 0..2 {
+        if owner.is_ok() {
+            break;
         }
-    };
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        owner = workload_owner_reference(state, &manifest, &name).await;
+    }
+    let owner = owner
+        .inspect_err(|error| {
+            tracing::warn!(%error, secret = %secret_name, "could not read the workload uid; the worker env Secret has no owner: a stop deletes it, the end of a Job does not");
+        })
+        .ok();
     let secret_manifest = kubernetes_secret_manifest(
         &state.namespace,
         &secret_name,
@@ -1635,13 +1651,7 @@ async fn kubernetes_status_by_name(state: &AppState, name: String) -> LaunchStat
     // Gone only when both kinds were readable and neither exists.
     match unreadable {
         Some(error) => unreadable_status(name, error),
-        None => LaunchStatus {
-            status: "stopped".into(),
-            runtime_id: Some(name),
-            worker_id: None,
-            error: None,
-            termination: None,
-        },
+        None => stopped_status(name),
     }
 }
 
@@ -1711,19 +1721,50 @@ async fn status(
         ));
     }
     let status = if docker_target(query.target.as_deref()) {
-        let name = docker_workload_name(&state, launch_id).await;
-        docker_status(&state, &name).await
+        match docker_launch_status(&state, launch_id).await {
+            Ok(Some(status)) => status,
+            Ok(None) => stopped_status(pod_name(launch_id)),
+            Err(error) => unreadable_status(pod_name(launch_id), error),
+        }
     } else if query.target.as_deref() == Some("kubernetes") {
         kubernetes_status(&state, launch_id).await
     } else {
-        let name = docker_workload_name(&state, launch_id).await;
-        if docker_exists(&state, &name).await {
-            docker_status(&state, &name).await
-        } else {
-            kubernetes_status(&state, launch_id).await
+        match docker_launch_status(&state, launch_id).await {
+            Ok(Some(status)) => status,
+            _ => kubernetes_status(&state, launch_id).await,
         }
     };
     Ok(Json(status))
+}
+
+/// The time a drain waits for the pods, within the API's own limit for the request.
+const KUBERNETES_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
+
+/// The Secret with the environment of a workload.
+fn env_secret_name(workload: &str) -> String {
+    format!("{workload}-env")
+}
+
+async fn kubectl_delete(
+    state: &AppState,
+    kind: &str,
+    name: &str,
+    flags: &[&str],
+) -> std::io::Result<std::process::Output> {
+    let (_slot, mut command) = state.kubectl_command().await;
+    command
+        .args(["-n", &state.namespace, "delete", kind, name])
+        .args(flags)
+        .output()
+        .await
+}
+
+/// Whether the API server said that the workload does not exist. A failed read says
+/// nothing.
+async fn kubernetes_gone(state: &AppState, kind: &str, name: &str) -> bool {
+    kubectl_get_json(state, &[kind, name])
+        .await
+        .is_ok_and(|output| !output.status.success() && api_error(&output, "NotFound"))
 }
 
 /// Remove the workload of a launch. An error says that it may still be there.
@@ -1741,21 +1782,20 @@ async fn remove_workload(state: &AppState, name: &str, kubernetes: bool) -> anyh
         return Ok(());
     }
     let mut result = Ok(());
-    for resource_type in ["deployment", "job", "pod"] {
-        let (_slot, mut command) = state.kubectl_command().await;
-        let output = command
-            .args([
-                "-n",
-                &state.namespace,
-                "delete",
-                resource_type,
-                name,
-                "--ignore-not-found",
-            ])
-            .output()
-            .await?;
+    // The Secret goes last: a workload that is still there needs it for its next pod.
+    let secret = env_secret_name(name);
+    for (resource_type, name) in [
+        ("deployment", name),
+        ("job", name),
+        ("pod", name),
+        ("secret", secret.as_str()),
+    ] {
+        if resource_type == "secret" && result.is_err() {
+            break;
+        }
+        let output = kubectl_delete(state, resource_type, name, &["--ignore-not-found"]).await?;
         // A namespace may grant Deployments only; no Job or pod was started there then.
-        let not_granted = resource_type != "deployment" && api_error(&output, "Forbidden");
+        let not_granted = matches!(resource_type, "job" | "pod") && api_error(&output, "Forbidden");
         if !output.status.success() && !not_granted {
             result = Err(anyhow::anyhow!(
                 "{}",
@@ -1791,13 +1831,7 @@ async fn stop(
             Json(json!({ "error": format!("could not remove the worker: {error}") })),
         ));
     }
-    Ok(Json(LaunchStatus {
-        status: "stopped".into(),
-        runtime_id: Some(name),
-        worker_id: None,
-        error: None,
-        termination: None,
-    }))
+    Ok(Json(stopped_status(name)))
 }
 
 async fn drain(
@@ -1838,23 +1872,31 @@ async fn drain(
             }
         }
         let kind = owned.ok_or_else(failed)?;
-        let (_slot, mut command) = state.kubectl_command().await;
-        let output = command
-            .args([
-                "-n",
-                &state.namespace,
-                "delete",
-                kind,
-                &name,
-                "--cascade=foreground",
-                "--wait=true",
-                "--timeout=35s",
-            ])
-            .output()
-            .await
-            .map_err(|_| failed())?;
+        let deadline = tokio::time::Instant::now() + KUBERNETES_STOP_WAIT;
+        let output = kubectl_delete(
+            &state,
+            kind,
+            &name,
+            &["--cascade=foreground", "--wait=false"],
+        )
+        .await
+        .map_err(|_| failed())?;
         if !output.status.success() {
             return Err(failed());
+        }
+        // Each look takes a slot of its own: a kubectl that waits for the pods would keep
+        // it for their whole grace period, and launches and status reads need one too.
+        while !kubernetes_gone(&state, kind, &name).await {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(failed());
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        // Normally gone with its owner. The worker has stopped, so this cannot fail the stop.
+        let secret = env_secret_name(&name);
+        match kubectl_delete(&state, "secret", &secret, &["--ignore-not-found"]).await {
+            Ok(output) if output.status.success() => {}
+            _ => tracing::warn!(%launch_id, %secret, "could not delete the worker env Secret"),
         }
     } else {
         if !docker_launch_label(&state, &name)
@@ -1863,7 +1905,7 @@ async fn drain(
         {
             return Err(failed());
         }
-        for args in [vec!["stop", "--timeout", "30", &name], vec!["rm", &name]] {
+        for args in [vec!["stop", "-t", "30", &name], vec!["rm", &name]] {
             let output = Command::new(&state.docker)
                 .args(args)
                 .kill_on_drop(true)
@@ -1879,13 +1921,7 @@ async fn drain(
             }
         }
     }
-    Ok(Json(LaunchStatus {
-        status: "stopped".into(),
-        runtime_id: Some(name),
-        worker_id: None,
-        error: None,
-        termination: None,
-    }))
+    Ok(Json(stopped_status(name)))
 }
 
 async fn logs(
@@ -2558,16 +2594,19 @@ mod credential_tests {
             &script,
             &format!(
                 r#"#!/bin/sh
-if [ "$3" = delete ]; then echo "$*" >> "$0.deletes"; else echo '{id}'; fi
+if [ "$3" = delete ]; then echo "$*" >> "$0.deletes"; exit 0; fi
+if [ -e "$0.deletes" ]; then echo 'Error from server (NotFound): not found' >&2; exit 1; fi
+echo '{id}'
 "#
             ),
         );
         assert!(request("kubernetes").await.is_ok());
         let calls = std::fs::read_to_string(script.with_extension("deletes")).unwrap();
         assert!(calls.contains("delete deployment"));
-        assert!(calls
-            .lines()
-            .all(|line| line.contains("--cascade=foreground --wait=true --timeout=35s")));
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].ends_with("--cascade=foreground --wait=false"));
+        assert!(calls[1].contains(&format!("delete secret {}-env", pod_name(id))));
         write_executable(
             &script,
             &format!(
@@ -2580,7 +2619,7 @@ echo '{id}'
         assert!(request("docker").await.is_ok());
         let calls = std::fs::read_to_string(script.with_extension("calls")).unwrap();
         let name = pod_name(id);
-        assert!(calls.ends_with(&format!("stop --timeout 30 {name}\nrm {name}\n")));
+        assert!(calls.ends_with(&format!("stop -t 30 {name}\nrm {name}\n")));
         write_executable(&script, "#!/bin/sh\nexit 1\n");
         assert!(request("docker").await.is_err());
         assert!(request("kubernetes").await.is_err());
@@ -2714,11 +2753,8 @@ echo '{id}'
         req.tools = vec!["kubectl".into(), "yq".into()];
         launch_kubernetes(&state, &req).await.unwrap();
 
-        let name = pod_name(req.launch_id);
-        assert_eq!(
-            std::fs::read_to_string(kubectl.with_extension("deletes")).unwrap().trim(),
-            format!("-n {} delete deployment/{name} job/{name} pod/{name} secret/{name}-env --ignore-not-found", state.namespace)
-        );
+        // Each launch has an id of its own, so there is nothing to delete before it.
+        assert!(!kubectl.with_extension("deletes").exists());
         let manifests: Vec<Value> = std::fs::read_to_string(&log)
             .unwrap()
             .lines()
@@ -2877,9 +2913,15 @@ echo '{id}'
     async fn an_unreadable_runtime_never_ends_a_launch() {
         let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
         state.docker = "/nonexistent/docker".into();
+        let docker = |state: AppState| async move {
+            let Json(status) = status(State(state), bearer(), Path(Uuid::now_v7()), on("docker"))
+                .await
+                .unwrap();
+            status
+        };
         for status in [
             kubernetes_status(&state, Uuid::now_v7()).await,
-            docker_status(&state, "orbit-worker-1").await,
+            docker(state.clone()).await,
         ] {
             assert_eq!(status.status, "starting", "{:?}", status.error);
             assert!(status.error.unwrap().starts_with("could not read"));
@@ -2887,16 +2929,117 @@ echo '{id}'
 
         let (state, dir) =
             stub_docker("*) echo 'Cannot connect to the Docker daemon' >&2; exit 1 ;;");
-        let status = docker_status(&state, "orbit-worker-1").await;
+        let status = docker(state).await;
         assert_eq!(status.status, "starting");
         assert!(status.error.unwrap().contains("Cannot connect"));
         std::fs::remove_dir_all(dir).unwrap();
 
         for gone in ["Error: No such object: x", "error: no such object: x"] {
             let (state, dir) = stub_docker(&format!("*) echo '{gone}' >&2; exit 1 ;;"));
-            let status = docker_status(&state, "orbit-worker-1").await;
+            let status = docker(state).await;
             assert_eq!((status.status.as_str(), status.error), ("stopped", None));
             std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// The state is read with one call; the legacy short name is looked for only when the
+    /// container does not exist.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_docker_status_reads_the_container_once() {
+        let id = Uuid::now_v7();
+        let answer = "echo 'running|false|0||0|'";
+        let legacy = legacy_pod_name(id);
+        for (arms, calls, name) in [
+            (format!("*) {answer} ;;"), 1, pod_name(id)),
+            (
+                format!(
+                    "*) case \"$*\" in\n\
+                     *launch-id*) echo '{id}' ;;\n\
+                     *' {legacy}') {answer} ;;\n\
+                     *) echo 'Error: No such object: x' >&2; exit 1 ;;\nesac ;;"
+                ),
+                3,
+                legacy.clone(),
+            ),
+        ] {
+            let (state, dir) = stub_docker(&arms);
+            let Json(result) = status(State(state), bearer(), Path(id), on("docker"))
+                .await
+                .unwrap();
+            assert_eq!(result.status, "running", "{:?}", result.error);
+            assert_eq!(result.runtime_id, Some(name));
+            let made = std::fs::read_to_string(dir.join("docker.calls")).unwrap();
+            assert_eq!(made.lines().count(), calls, "{made}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// Two stops that wait for their pods leave the kubectl slots to the other calls.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_gets_a_slot_while_two_stops_wait() {
+        let (script, log) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = script.display().to_string();
+        let id = Uuid::now_v7();
+        write_executable(
+            &script,
+            &format!(
+                "#!/bin/sh\ncase \"$3 $*\" in\n\
+                 delete*) echo \"$*\" >> \"$0.deletes\" ;;\n\
+                 create*) cat >> '{log}'; echo >> '{log}' ;;\n\
+                 get*uid*) echo uid-1 ;;\n\
+                 *) echo '{id}' ;;\nesac\n",
+                log = log.display()
+            ),
+        );
+        let stop = || drain(State(state.clone()), bearer(), Path(id), on("kubernetes"));
+        let stops = async { tokio::join!(stop(), stop()) };
+        let launch = async {
+            // Until both stops have asked for the deletion and wait for the pods.
+            while std::fs::read_to_string(script.with_extension("deletes"))
+                .map_or(0, |calls| calls.lines().count())
+                < 2
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let request = request(json!({}), None);
+            launch_kubernetes(&state, &request).await.unwrap()
+        };
+        tokio::select! {
+            _ = stops => panic!("the workload was still there"),
+            launched = tokio::time::timeout(std::time::Duration::from_secs(15), launch) => {
+                assert_eq!(launched.unwrap().status, "starting");
+            }
+        }
+        std::fs::remove_dir_all(script.parent().unwrap()).unwrap();
+    }
+
+    /// Without an owner Kubernetes does not remove the Secret with the worker's credentials,
+    /// so a stop does. It stays while the workload may still be there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_removes_the_env_secret_after_the_workload() {
+        let id = Uuid::now_v7();
+        for (fails, removed) in [("none", true), ("deployment", false)] {
+            let (kubectl, _) = stub_kubectl();
+            write_executable(
+                &kubectl,
+                &format!(
+                    "#!/bin/sh\n[ \"$3\" = delete ] || exit 0\n\
+                     echo \"$4 $5\" >> \"$0.deletes\"\n[ \"$4\" != {fails} ]\n"
+                ),
+            );
+            let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+            state.kubectl = kubectl.display().to_string();
+            let stopped = stop(State(state), bearer(), Path(id), on("kubernetes")).await;
+            assert_eq!(stopped.is_ok(), removed);
+            let deletes = std::fs::read_to_string(kubectl.with_extension("deletes")).unwrap();
+            let secret = format!("secret {}-env\n", pod_name(id));
+            assert_eq!(deletes.ends_with(&secret), removed, "{deletes}");
+            assert_eq!(deletes.contains("secret "), removed, "{deletes}");
+            std::fs::remove_dir_all(kubectl.parent().unwrap()).unwrap();
         }
     }
 

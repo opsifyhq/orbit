@@ -7,12 +7,14 @@ use uuid::Uuid;
 
 use orbit_domain::{HarnessKind, ValidationIssue};
 use orbit_security::{issue_worker_token, AuthContext, Permission};
+use orbit_store::worker_profiles::{ProfileAttached, ProfileRest};
 use orbit_store::WorkerProfile;
 
 use crate::audit;
-use crate::error::ApiError;
+use crate::dto::WorkerProfileView;
+use crate::error::{ApiError, Found};
 use crate::paging::{Page, PageQuery};
-use crate::patch::{merge_patch, parse_patch};
+use crate::patch::{merge_patch, parse_patch, refuse_stale};
 use crate::state::AppState;
 use crate::worker_tokens::{issue_profile_token, IssuedWorkerToken};
 
@@ -70,6 +72,10 @@ pub struct CreateWorkerProfileRequest {
     /// workers. Adding an infrastructure tool takes an Owner.
     #[serde(default)]
     pub tools: Vec<String>,
+    /// PATCH only: the item's `updatedAt` as the client read it. When it changed since, the
+    /// update is refused with 409 instead of overwriting the other change.
+    #[serde(default, skip_serializing)]
+    pub expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Validation for the fixed replica count of a worker setup.
@@ -678,18 +684,21 @@ pub async fn revoke_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/api/v1/worker-profiles", tag = "workers", params(PageQuery), responses((status = 200, body = Page<WorkerProfile>)))]
+#[utoipa::path(get, path = "/api/v1/worker-profiles", tag = "workers", params(PageQuery), responses((status = 200, body = Page<WorkerProfileView>)))]
 pub async fn list_profiles(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(query): Query<PageQuery>,
-) -> Result<Json<Page<WorkerProfile>>, ApiError> {
+) -> Result<Json<Page<WorkerProfileView>>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let profiles = state
         .store
         .list_worker_profiles(auth.org_id, Some(&access.store_access()))
-        .await?;
+        .await?
+        .into_iter()
+        .map(|profile| WorkerProfileView::for_caller(profile, &access))
+        .collect();
     Ok(Json(Page::from_vec(profiles, &query, 100)?))
 }
 
@@ -798,15 +807,16 @@ async fn resolve_profile(
         issues.push(issue);
     }
     for agent_id in &body.agent_ids {
-        match state.store.get_agent(auth.org_id, *agent_id).await {
-            Ok(agent)
+        let agent = state.store.get_agent(auth.org_id, *agent_id).await;
+        match agent.found()? {
+            Some(agent)
                 if access.can_view(agent.owner_user_id, agent.owner_team_id, &agent.visibility) => {
             }
-            Ok(_) => issues.push(ValidationIssue::new(
+            Some(_) => issues.push(ValidationIssue::new(
                 "agentIds",
                 format!("agent '{agent_id}' is not visible to you"),
             )),
-            Err(_) => issues.push(ValidationIssue::new(
+            None => issues.push(ValidationIssue::new(
                 "agentIds",
                 format!("unknown agent '{agent_id}'"),
             )),
@@ -834,13 +844,13 @@ async fn resolve_profile(
     })
 }
 
-#[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", params(crate::handlers::sharing::NewItemAccess), request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfile)))]
+#[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", params(crate::handlers::sharing::NewItemAccess), request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfileView)))]
 pub async fn create_profile(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     new_access: crate::handlers::sharing::NewItemAccess,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateWorkerProfileRequest>,
-) -> Result<(StatusCode, Json<WorkerProfile>), ApiError> {
+) -> Result<(StatusCode, Json<WorkerProfileView>), ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let new_access = new_access.checked(&state, &auth).await?;
     validate_native_tool_permissions(&body.native_tool_permissions)?;
@@ -897,8 +907,6 @@ pub async fn create_profile(
             &image_tag,
             &agent_scope,
             &body.agent_ids,
-            None,
-            None,
             body.auth_secret_name.as_deref(),
             &env,
             &body.env_mappings,
@@ -907,20 +915,15 @@ pub async fn create_profile(
             body.allow_web_fetch,
             body.allow_glab,
             body.allow_gh,
-            &body.native_tool_permissions,
+            ProfileRest {
+                native_tool_permissions: &body.native_tool_permissions,
+                attached: Some(ProfileAttached {
+                    replicas,
+                    tools: &tools,
+                    env_mapping_ids: &body.env_mapping_ids,
+                }),
+            },
         )
-        .await?;
-    let profile = state
-        .store
-        .set_worker_profile_replicas(auth.org_id, profile.id, replicas)
-        .await?;
-    let profile = state
-        .store
-        .set_worker_profile_tools(auth.org_id, profile.id, &tools)
-        .await?;
-    state
-        .store
-        .set_worker_profile_env_mappings(auth.org_id, profile.id, &body.env_mapping_ids)
         .await?;
     audit::record(
         &state,
@@ -931,7 +934,10 @@ pub async fn create_profile(
         new_access.audited(serde_json::json!({ "name": profile.name, "harness": profile.harness_kind, "target": profile.target })),
     )
     .await;
-    Ok((StatusCode::CREATED, Json(profile)))
+    Ok((
+        StatusCode::CREATED,
+        Json(WorkerProfileView::for_caller(profile, &access)),
+    ))
 }
 
 /// Stored profile as a request body. Env values are write-only, so each stored name is
@@ -977,13 +983,13 @@ crate::handlers::partial_body!(
     CreateWorkerProfileRequest
 );
 
-#[utoipa::path(patch, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", request_body(content = inline(UpdateWorkerProfileRequest), description = "Any fields of the profile to change"), responses((status = 200, body = WorkerProfile)))]
+#[utoipa::path(patch, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", request_body(content = inline(UpdateWorkerProfileRequest), description = "Any fields of the profile to change"), responses((status = 200, body = WorkerProfileView)))]
 pub async fn update_profile(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(profile_id): Path<Uuid>,
     crate::extract::ApiJson(patch): crate::extract::ApiJson<serde_json::Value>,
-) -> Result<Json<WorkerProfile>, ApiError> {
+) -> Result<Json<WorkerProfileView>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let existing = state
         .store
@@ -1008,9 +1014,14 @@ pub async fn update_profile(
     let merged = merge_patch(
         stored_profile_request(&existing, &attached_before),
         patch,
-        &[],
+        &["expectedUpdatedAt"],
     )?;
     let body: CreateWorkerProfileRequest = parse_patch(merged)?;
+    refuse_stale(
+        body.expected_updated_at,
+        existing.updated_at,
+        "worker setup",
+    )?;
     validate_native_tool_permissions(&body.native_tool_permissions)?;
     validate_auth_secret_name(body.auth_secret_name.as_deref())?;
     validate_inline_env_mappings(&body.env_mappings)?;
@@ -1064,8 +1075,6 @@ pub async fn update_profile(
             &image_tag,
             &agent_scope,
             &body.agent_ids,
-            None,
-            None,
             body.auth_secret_name.as_deref(),
             &env,
             &body.env_mappings,
@@ -1074,7 +1083,14 @@ pub async fn update_profile(
             body.allow_web_fetch,
             body.allow_glab,
             body.allow_gh,
-            &body.native_tool_permissions,
+            ProfileRest {
+                native_tool_permissions: &body.native_tool_permissions,
+                attached: Some(ProfileAttached {
+                    replicas,
+                    tools: &tools,
+                    env_mapping_ids: &body.env_mapping_ids,
+                }),
+            },
         )
         .await
         .map_err(|error| {
@@ -1087,18 +1103,6 @@ pub async fn update_profile(
                 error.into()
             }
         })?;
-    let profile = state
-        .store
-        .set_worker_profile_replicas(auth.org_id, profile.id, replicas)
-        .await?;
-    let profile = state
-        .store
-        .set_worker_profile_tools(auth.org_id, profile.id, &tools)
-        .await?;
-    state
-        .store
-        .set_worker_profile_env_mappings(auth.org_id, profile.id, &body.env_mapping_ids)
-        .await?;
     let mut attached_after: Vec<Uuid> = state
         .store
         .list_worker_profile_env_mappings(profile_id)
@@ -1148,15 +1152,15 @@ pub async fn update_profile(
         }),
     )
     .await;
-    Ok(Json(profile))
+    Ok(Json(WorkerProfileView::for_caller(profile, &access)))
 }
 
-#[utoipa::path(get, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", responses((status = 200, body = WorkerProfile)))]
+#[utoipa::path(get, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", responses((status = 200, body = WorkerProfileView)))]
 pub async fn get_profile(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(profile_id): Path<Uuid>,
-) -> Result<Json<WorkerProfile>, ApiError> {
+) -> Result<Json<WorkerProfileView>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
     let profile = state
         .store
@@ -1169,15 +1173,15 @@ pub async fn get_profile(
         profile.owner_team_id,
         &profile.visibility,
     )?;
-    Ok(Json(profile))
+    Ok(Json(WorkerProfileView::for_caller(profile, &access)))
 }
 
-#[utoipa::path(post, path = "/api/v1/worker-profiles/{profile_id}/enable", tag = "workers", responses((status = 200, body = WorkerProfile)))]
+#[utoipa::path(post, path = "/api/v1/worker-profiles/{profile_id}/enable", tag = "workers", responses((status = 200, body = WorkerProfileView)))]
 pub async fn enable_profile(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(profile_id): Path<Uuid>,
-) -> Result<Json<WorkerProfile>, ApiError> {
+) -> Result<Json<WorkerProfileView>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_profile_manage(&state, &auth, profile_id).await?;
     let profile = state
@@ -1193,15 +1197,18 @@ pub async fn enable_profile(
         serde_json::json!({ "name": profile.name }),
     )
     .await;
-    Ok(Json(profile))
+    Ok(Json(WorkerProfileView {
+        profile,
+        can_manage: true,
+    }))
 }
 
-#[utoipa::path(post, path = "/api/v1/worker-profiles/{profile_id}/disable", tag = "workers", responses((status = 200, body = WorkerProfile)))]
+#[utoipa::path(post, path = "/api/v1/worker-profiles/{profile_id}/disable", tag = "workers", responses((status = 200, body = WorkerProfileView)))]
 pub async fn disable_profile(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(profile_id): Path<Uuid>,
-) -> Result<Json<WorkerProfile>, ApiError> {
+) -> Result<Json<WorkerProfileView>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_profile_manage(&state, &auth, profile_id).await?;
     let profile = state
@@ -1217,7 +1224,10 @@ pub async fn disable_profile(
         serde_json::json!({ "name": profile.name }),
     )
     .await;
-    Ok(Json(profile))
+    Ok(Json(WorkerProfileView {
+        profile,
+        can_manage: true,
+    }))
 }
 
 #[utoipa::path(delete, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", responses((status = 204), (status = 409)))]
@@ -1601,6 +1611,16 @@ spec:
             // The tools image follows the platform release, not the profile's own tag.
             tag = crate::images::image_tag(),
             dir = orbit_contracts::WORKER_TOOLS_DIR,
+        ));
+    }
+    // Their names only: a value may be a secret somebody put there.
+    let variables: Vec<&str> = (profile.env.as_object().into_iter())
+        .flat_map(|env| env.keys().map(String::as_str))
+        .collect();
+    if !variables.is_empty() {
+        notes.push(format!(
+            "The setup's fixed variables are not in these snippets. Add them with their values: {}.",
+            variables.join(", ")
         ));
     }
     notes.extend(limits_note);

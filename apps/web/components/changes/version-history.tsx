@@ -90,6 +90,7 @@ export function VersionHistory({
         ? [
             queryClient.invalidateQueries({ queryKey: queryKeys.agent(resourceId) }),
             queryClient.invalidateQueries({ queryKey: queryKeys.agentVersions(resourceId) }),
+            queryClient.invalidateQueries({ queryKey: queryKeys.agents() }),
           ]
         : [
             queryClient.invalidateQueries({ queryKey: queryKeys.skill(resourceId) }),

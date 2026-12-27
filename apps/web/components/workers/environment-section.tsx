@@ -6,29 +6,26 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LoadedChoices, LoadError } from "@/components/ui/load-error";
 import { suggestName } from "@/lib/env-mapping-meta";
 import { brandName, UNSEEN_CONNECTION } from "@/lib/presentation";
+import type { useConnections, useEnvMappings } from "@/lib/queries";
 import type { InlineMapping } from "@/lib/worker-form";
 
 import { PickList } from "./shared";
 import type { WorkerFormApi } from "./worker-form";
 
-type Connection = { id: string; name: string; connectorSlug: string; hasCredential?: boolean };
-type ReusableMapping = { id: string; name: string; description?: string | null };
-
 /** Credentials the worker injects as environment variables: inline and reusable mappings. */
 export function EnvironmentFields({
   form,
-  connections,
+  connections: connectionList,
   library,
-  libraryLoading,
 }: {
   form: WorkerFormApi;
-  connections: Connection[];
-  library: ReusableMapping[] | undefined;
-  libraryLoading: boolean;
+  connections: ReturnType<typeof useConnections>;
+  library: ReturnType<typeof useEnvMappings>;
 }) {
+  const connections = connectionList.data ?? [];
   const { values, set, envRowErrors } = form;
   const { envMappings } = values;
   const setMappings = (update: (current: InlineMapping[]) => InlineMapping[]) =>
@@ -55,6 +52,7 @@ export function EnvironmentFields({
             <Plus /> Add mapping
           </Button>
         </div>
+        {connectionList.isLoadingError ? <LoadError title="Connections could not be loaded" query={connectionList} /> : null}
         {envMappings.length === 0 ? (
           <p className="rounded-lg border border-dashed p-3 text-[13px] text-muted-foreground">
             No inline mappings. Add one to inject a connection&apos;s credential or a stored secret as an environment
@@ -176,26 +174,26 @@ export function EnvironmentFields({
             Manage variable sets
           </Link>
         </div>
-        {libraryLoading ? (
-          <Skeleton className="h-16" />
-        ) : !library?.length ? (
-          <p className="rounded-lg border border-dashed p-3 text-[13px] text-muted-foreground">
-            No variable sets yet. Create them under Worker variables and attach them to any worker setup.
-          </p>
-        ) : (
-          <PickList
-            label="variable sets"
-            idPrefix="wp-envmap"
-            selected={values.envMappingIds}
-            onChange={(envMappingIds) => set({ envMappingIds })}
-            items={library.map((mapping) => ({
-              id: mapping.id,
-              label: mapping.name,
-              description: mapping.description || undefined,
-            }))}
-            empty="No variable sets."
-          />
-        )}
+        <LoadedChoices what="variable sets" query={library}>
+          {!library.data?.length ? (
+            <p className="rounded-lg border border-dashed p-3 text-[13px] text-muted-foreground">
+              No variable sets yet. Create them under Worker variables and attach them to any worker setup.
+            </p>
+          ) : (
+            <PickList
+              label="variable sets"
+              idPrefix="wp-envmap"
+              selected={values.envMappingIds}
+              onChange={(envMappingIds) => set({ envMappingIds })}
+              items={library.data.map((mapping) => ({
+                id: mapping.id,
+                label: mapping.name,
+                description: mapping.description || undefined,
+              }))}
+              empty="No variable sets."
+            />
+          )}
+        </LoadedChoices>
       </div>
     </>
   );

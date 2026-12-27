@@ -86,12 +86,11 @@ pub async fn index(
     })
 }
 
-/// One documentation page, or an embedded asset when the path starts with `assets/`.
+/// One documentation page, or an asset when the path starts with `assets/`.
 ///
-/// A single route serves both so that a page slug such as `assets/brand` and the
-/// asset tree cannot shadow each other: an exact asset match wins, otherwise the path
-/// is looked up as a page slug. The `{*path}` catch-all matches nested slugs; keep the
-/// annotation in sync with the route in `routes.rs`.
+/// An exact asset wins over a page with the same name.
+// The `{*path}` catch-all matches nested slugs; keep the annotation in sync with the
+// route in `routes.rs`.
 #[utoipa::path(
     get,
     path = "/api/v1/docs/{*path}",
