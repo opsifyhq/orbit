@@ -1,1 +1,0 @@
-- Review a bounded, read-only Deployment diagnosis and verify its internal delivery receipt in the incident history (#1002).

@@ -135,7 +135,7 @@ You need Kubernetes 1.30 or newer with amd64 nodes, an ingress controller, `kube
 release asset, so a test installation needs no build:
 
 ```bash
-ORBIT_VERSION=0.46.0
+ORBIT_VERSION=0.47.0
 helm upgrade --install orbit \
   "https://github.com/opsifyhq/orbit/releases/download/v${ORBIT_VERSION}/orbit-${ORBIT_VERSION}.tgz" \
   --namespace orbit --create-namespace \

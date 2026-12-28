@@ -1,1 +1,0 @@
-- A source that starts over after a lost cursor no longer carries resources from an unfinished list into the new snapshot (#743).

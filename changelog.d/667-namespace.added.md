@@ -1,1 +1,0 @@
-- From Start work, check the declared read permissions of a Kubernetes connection before planning a namespace assessment. Effective access still needs verification (#667).
