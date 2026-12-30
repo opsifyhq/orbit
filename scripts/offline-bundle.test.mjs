@@ -136,6 +136,7 @@ test('ambiguous import arguments fail before the bundle is read', () => {
   for (const args of [
     ['--values-out', '--dry-run'], ['--expect', '--dry-run'], ['--unknown', '--dry-run'],
     ['--expect=', '--dry-run'], ['--expect=bad', '--dry-run'], ['--dry-run=true'],
+    ['--values-out=--dry-run'], ['--platform=--expect'],
     ['--registry=second.example'], ['--values', 'a.yaml'], ['extra-directory'],
   ]) {
     const result = spawnSync(process.execPath, [script, 'import', 'missing', '--registry', 'registry.example', ...args],
@@ -144,6 +145,12 @@ test('ambiguous import arguments fail before the bundle is read', () => {
     assert.match(result.stderr, /offline-bundle:/);
     assert.doesNotMatch(result.stderr, /SHA256SUMS|ENOENT/);
   }
+});
+
+test('invalid render prerequisites fail before verification reads the bundle', async () => {
+  const missing = path.join(scratch, 'missing');
+  assert.match((await verify(missing, { namespaceOnly: true }))[0], /requires --values/);
+  assert.match((await verify(missing, { values: ['site.yaml'] }))[0], /needs --registry/);
 });
 
 test('both checksum spellings enforce the external checksum during an import preview', async () => {

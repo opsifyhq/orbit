@@ -302,11 +302,12 @@ function options(command, args) {
     if (token.kind !== 'option') continue;
     if (seen.has(token.name) && !spec[token.name].multiple) throw new Error(`duplicate --${token.name}`);
     if (token.value?.trim() === '') throw new Error(`--${token.name} needs a non-empty value`);
+    if (token.value?.trim().startsWith('--')) throw new Error(`--${token.name} needs a value, not another option`);
     seen.add(token.name);
   }
   if (command === 'export') {
     if (positionals.length) throw new Error('export takes --out DIR');
-  } else if (positionals.length !== 1 || !positionals[0].trim()) {
+  } else if (positionals.length !== 1 || !positionals[0].trim() || positionals[0].trim().startsWith('--')) {
     throw new Error(`${command} needs exactly one bundle directory`);
   }
   if (values.expect && !/^[a-f0-9]{64}$/i.test(values.expect)) throw new Error('--expect needs a SHA-256 checksum');
@@ -431,6 +432,8 @@ export function sbom(bom, manifest) {
 }
 
 export async function verifyBundle(dir, opts) {
+  if (opts.namespaceOnly && !opts.values.length) return ['--namespace-only requires --values'];
+  if (opts.values.length && !opts.registry) return ['--values needs --registry, the site registry the values point at'];
   const problems = [];
   const platform = opts.platform ?? 'linux/amd64';
   if (!existsSync(path.join(dir, SUMS))) return [`${SUMS} is missing`];
@@ -452,17 +455,13 @@ export async function verifyBundle(dir, opts) {
     if (!image.archive || !existsSync(archive)) problems.push(`${image.name}: archive ${image.archive} is missing`);
     else problems.push(...archiveProblems(archive, image));
   }
-  if (opts.namespaceOnly && !opts.values.length) problems.push('--namespace-only requires --values');
   if (opts.values.length) {
-    if (!opts.registry) problems.push('--values needs --registry, the site registry the values point at');
-    else {
-      const args = ['template', 'orbit', path.join(dir, manifest.chart.archive), '-n', 'orbit', '--kube-version', opts.kubeVersion ?? '1.31.0'];
-      for (const file of opts.values) args.push('-f', file);
-      try {
-        problems.push(...renderedProblems(run('helm', args), manifest, opts.registry.replace(/\/$/, ''), opts.namespaceOnly));
-      } catch (error) {
-        problems.push(`the chart does not render with these values: ${String(error.stderr || error.message).trim()}`);
-      }
+    const args = ['template', 'orbit', path.join(dir, manifest.chart.archive), '-n', 'orbit', '--kube-version', opts.kubeVersion ?? '1.31.0'];
+    for (const file of opts.values) args.push('-f', file);
+    try {
+      problems.push(...renderedProblems(run('helm', args), manifest, opts.registry.replace(/\/$/, ''), opts.namespaceOnly));
+    } catch (error) {
+      problems.push(`the chart does not render with these values: ${String(error.stderr || error.message).trim()}`);
     }
   }
   return problems;
