@@ -77,16 +77,28 @@ impl Store {
                 use orbit_contracts::operations::readiness::{Readiness, Window};
                 // A quiet interval before an alert is still degraded. Never use
                 // the absence of an alert as evidence of recovery.
-                let payload: Option<serde_json::Value> = sqlx::query_scalar(
-                    "SELECT r.payload FROM incidents i JOIN intake_records r USING(source_id,key)
+                // Unregistered historical sources have no duty. For a bound source,
+                // hold the active registration through commit. A pause/resume or
+                // read failure invalidates the preceding part of a healthy window.
+                let sample: Option<(serde_json::Value, Option<DateTime<Utc>>)> = sqlx::query_as(
+                    "SELECT r.payload, authority.eligible_since
+                     FROM incidents i JOIN intake_records r USING(source_id,key)
                      JOIN intake_sources s ON s.id=i.source_id
-                     WHERE i.id=$1 AND s.paused_at IS NULL AND s.lease_until > now()
-                       AND r.changed_at > now() - interval '10 seconds'",
+                     LEFT JOIN deployment_duties d ON d.source_id=s.id
+                     LEFT JOIN LATERAL (
+                        SELECT greatest(a.fault_at, duty.updated_at) AS eligible_since
+                        FROM active_deployment_duties a
+                        JOIN responsibilities duty ON duty.id=a.responsibility_id
+                        WHERE a.source_id=s.id FOR SHARE OF a, duty
+                     ) authority ON true
+                     WHERE i.id=$1 AND s.paused_at IS NULL AND s.lease_until > clock_timestamp()
+                       AND r.changed_at > clock_timestamp() - interval '10 seconds'
+                       AND (d.source_id IS NULL OR authority.eligible_since IS NOT NULL)",
                 )
                 .bind(id)
                 .fetch_optional(&mut *tx)
                 .await?;
-                let verified = payload.is_some_and(|p| {
+                let verified = sample.is_some_and(|(p, eligible_since)| {
                     let Ok(counts) = serde_json::from_value::<Readiness>(p["readiness"].clone())
                     else {
                         return false;
@@ -99,6 +111,8 @@ impl Store {
                         && counts.generation == window.generation
                         && window.contiguous(Utc::now().timestamp())
                         && window.at.saturating_sub(window.since) >= 45
+                        && eligible_since
+                            .is_none_or(|since| window.at.saturating_sub(since.timestamp()) > 45)
                 });
                 if !verified {
                     return Err(StoreError::Conflict(
