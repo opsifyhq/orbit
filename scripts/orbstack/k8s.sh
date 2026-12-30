@@ -84,6 +84,8 @@ case "${1:-up}" in
     upgrade=0
     if helm --kube-context "$CONTEXT" -n "$NAMESPACE" status "$RELEASE" >/dev/null 2>&1; then upgrade=1; fi
     echo "==> Installing the chart"
+    # This local cluster workflow owns its namespace. The shared helper never creates one.
+    kc create namespace "$NAMESPACE" --dry-run=client -o yaml | kc apply -f -
     KUBE_CONTEXT="$CONTEXT" NAMESPACE="$NAMESPACE" RELEASE="$RELEASE" \
       VALUES=deploy/helm/orbit/values-orbstack.yaml REGISTRY="$PREFIX" TAG="$TAG" \
       ./scripts/deploy.sh --wait --timeout 5m
