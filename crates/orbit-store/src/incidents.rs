@@ -191,9 +191,11 @@ impl Store {
                     d.target->>'namespace' AS namespace,d.target->>'name' AS deployment
              FROM incidents i JOIN intake_sources s ON s.id=i.source_id AND s.org_id=i.org_id
              LEFT JOIN deployment_duties d ON d.source_id=i.source_id AND d.org_id=i.org_id
-             CROSS JOIN LATERAL (
-                 SELECT * FROM incident_transitions WHERE incident_id=i.id ORDER BY version DESC LIMIT 1
-             ) t WHERE i.org_id="
+             JOIN incident_transitions t ON t.incident_id=i.id
+             WHERE NOT EXISTS (
+                 SELECT FROM incident_transitions newer
+                 WHERE newer.incident_id=t.incident_id AND newer.version>t.version
+             ) AND i.org_id="
         );
         query.push_bind(org);
         match page {
@@ -206,13 +208,13 @@ impl Store {
             IncidentPage::Recent(cursor) => {
                 if let Some((time, id)) = cursor {
                     query
-                        .push(" AND (t.recorded_at,i.id)<(")
+                        .push(" AND (t.recorded_at,t.incident_id)<(")
                         .push_bind(time)
                         .push(",")
                         .push_bind(id)
                         .push(")");
                 }
-                query.push(" ORDER BY t.recorded_at DESC,i.id DESC");
+                query.push(" ORDER BY t.recorded_at DESC,t.incident_id DESC");
             }
         }
         Ok(query
