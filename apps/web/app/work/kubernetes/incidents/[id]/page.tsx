@@ -8,6 +8,7 @@ import { Callout } from "@/components/ui/callout";
 import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { api } from "@/lib/api";
+import { recentTransitions } from "@/lib/incident-pages";
 import { unwrap } from "@/lib/queries";
 import { formatDateTime } from "@/lib/utils";
 
@@ -33,9 +34,9 @@ function Incident({ id }: { id: string }) {
   const history = useInfiniteQuery({
     queryKey: ["incidents", id, "history"],
     initialPageParam: undefined as number | undefined,
-    queryFn: async ({ pageParam }) => unwrap(await api.GET("/api/v1/incidents/{id}/history", {
+    queryFn: async ({ pageParam }) => recentTransitions(unwrap(await api.GET("/api/v1/incidents/{id}/history", {
       params: { path: { id }, query: { recent: true, before: pageParam } },
-    })),
+    })), pageParam),
     getNextPageParam: (page) => page.length === 100 ? page.at(-1)?.version : undefined,
     refetchInterval: 15_000,
   });

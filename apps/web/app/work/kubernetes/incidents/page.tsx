@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { api } from "@/lib/api";
+import { recentIncidents } from "@/lib/incident-pages";
 import { unwrap } from "@/lib/queries";
 import { formatDateTime } from "@/lib/utils";
 
@@ -23,7 +24,7 @@ function Incidents() {
     queryKey: ["incidents", "review"],
     initialPageParam: undefined as { beforeTime: string; beforeId: string } | undefined,
     queryFn: async ({ pageParam }) =>
-      unwrap(await api.GET("/api/v1/incidents", { params: { query: { recent: true, ...pageParam } } })),
+      recentIncidents(unwrap(await api.GET("/api/v1/incidents", { params: { query: { recent: true, ...pageParam } } })), pageParam),
     getNextPageParam: (page) => {
       const last = page.at(-1);
       return page.length === 100 && last ? { beforeTime: last.recordedAt, beforeId: last.id } : undefined;

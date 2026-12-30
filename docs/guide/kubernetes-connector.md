@@ -154,6 +154,13 @@ ORBIT can watch one Deployment and open an incident when it stays unready for 30
 This is set up through the API and with a second worker process; there is no form for it.
 The observer only reads. It never calls a model and cannot change a workload.
 
+**Upgrading an existing observer.** Pause the responsibility before upgrading.
+Apply the migrations and finish upgrading every API replica before updating the
+web app. Restart observers on the matching worker image, check their read grants
+and resume the duty. Wait for a fresh healthy interval before resolving incidents.
+During a mixed rollout an older API can accept previous evidence or ignore recent
+page cursors. If rolling back clients, roll back the web app first.
+
 A *responsibility* is a standing duty that ORBIT stores: who owns it, which agent or team it
 is for, what it is about and which actions it may use
 ([ADR 0025](../decisions/0025-owned-responsibilities.md)). Here it names the Deployment to
