@@ -88,7 +88,9 @@ impl Store {
         org: Uuid,
         source: Uuid,
     ) -> StoreResult<serde_json::Value> {
-        sqlx::query_scalar("SELECT jsonb_build_object(
+        use orbit_contracts::operations::investigation::{permitted, RESOURCES};
+        use serde_json::{json, Value};
+        let (mut progress,spec,resources):(Value,Value,Value)=sqlx::query_as("SELECT jsonb_build_object(
             'responsibility',d.responsibility_id,'version',d.version,'sequence',s.sequence,
             'active',EXISTS(SELECT FROM active_deployment_duties a WHERE a.source_id=s.id),
             'lastSample',s.last_admitted_at,'lastFailure',d.last_fault,'failureAt',d.fault_at,
@@ -98,8 +100,27 @@ impl Store {
             'history',coalesce((SELECT jsonb_agg(x) FROM (SELECT incident_id,owner_id,reason,deadline,attempts,admitted_at,
                 (SELECT i.occurrence FROM incidents i WHERE i.id=incident_id) AS occurrence
             FROM deployment_investigations WHERE source_id=s.id ORDER BY admitted_at DESC LIMIT 50)x),'[]'))
-            FROM deployment_duties d JOIN intake_sources s ON s.id=d.source_id WHERE s.org_id=$1 AND s.id=$2")
-        .bind(org).bind(source).fetch_optional(&self.pool).await?.ok_or_else(||StoreError::NotFound("deployment duty".into()))
+            ,v.spec,coalesce(c.config->'allowedResources','[]'::jsonb)
+            FROM deployment_duties d JOIN intake_sources s ON s.id=d.source_id
+            JOIN responsibility_versions v ON v.responsibility_id=d.responsibility_id AND v.version=d.version
+            LEFT JOIN connections c ON c.id=d.connection_id AND c.org_id=d.org_id
+            WHERE s.org_id=$1 AND s.id=$2")
+        .bind(org).bind(source).fetch_optional(&self.pool).await?.ok_or_else(||StoreError::NotFound("deployment duty".into()))?;
+        // These are static prerequisites, not proof a worker or its live RBAC is ready.
+        // Return only known resource names, never the connection or version itself.
+        let missing: Vec<_> = RESOURCES
+            .into_iter()
+            .filter(|name| {
+                !resources
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|r| r == *name))
+            })
+            .collect();
+        progress["diagnosis"] = json!({
+            "dutyPermitted": ResponsibilitySpec::parse(&spec).is_ok_and(|s| permitted(&s)),
+            "missingResources": missing,
+        });
+        Ok(progress)
     }
 }
 
