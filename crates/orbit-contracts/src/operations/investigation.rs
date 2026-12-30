@@ -218,6 +218,8 @@ fn diagnostic_grants_require_each_read_and_no_other_effect() {
         .unwrap(),
     )
     .unwrap();
+    // A valid investigation is not automatically permission to read a Deployment.
+    assert!(Target::from_spec(&spec).is_none());
     assert!(!permitted(&spec));
     spec.actions = READS
         .map(|cap| crate::work_contract::ActionSpec {
@@ -228,9 +230,13 @@ fn diagnostic_grants_require_each_read_and_no_other_effect() {
         .to_vec();
     spec.validate().unwrap();
     assert!(permitted(&spec));
-    for n in 0..READS.len() {
+    for (n, capability) in READS.iter().enumerate() {
         let mut denied = spec.clone();
         denied.actions.remove(n);
+        assert_eq!(
+            Target::from_spec(&denied).is_some(),
+            *capability != "kubernetes.deployments.get"
+        );
         assert!(!permitted(&denied));
     }
     for capability in ["kubernetes.secrets.get", "kubernetes.deployments.restart"] {
