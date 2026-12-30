@@ -218,6 +218,11 @@ export function tabsFor(
   return { entry, page: here.page };
 }
 
+/** Keep the first slot ready when a search has no results yet. */
+export function commandCursor(index: number, count: number): number {
+  return Math.max(0, Math.min(index, count - 1));
+}
+
 /** Every page search can jump to, with the entry it is under when that has another name. */
 export function searchPagesFor(permissions: readonly string[] | undefined): { page: NavPage; under?: string }[] {
   const menu = navEntriesFor(permissions).flatMap((entry) =>

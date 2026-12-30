@@ -6,6 +6,7 @@ import { BUILTIN_ROLE_PERMISSIONS } from "./access.ts";
 import {
   NAV_ENTRIES,
   ACCOUNT_PAGES,
+  commandCursor,
   entryHref,
   locate,
   mobilePrimaryFor,
@@ -169,4 +170,16 @@ test("search finds the page for the words people use", () => {
   assert.ok(found("budget").includes("/agents"));
   assert.ok(found("password").includes("/account"));
   assert.ok(found("password").includes("/settings/sign-in"));
+});
+
+test("Down on empty search keeps the first result ready for Enter when it arrives", () => {
+  const waiting = commandCursor(0 + 1, 0);
+  assert.equal(waiting, 0);
+  const results = ["first", "second"];
+  const cursor = commandCursor(waiting, results.length);
+  assert.equal(results[cursor], "first");
+  assert.equal(commandCursor(cursor - 1, results.length), 0);
+  assert.equal(commandCursor(cursor + 1, results.length), 1);
+  assert.equal(commandCursor(2, results.length), 1);
+  assert.equal(commandCursor(1, 1), 0);
 });

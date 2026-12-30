@@ -33,7 +33,7 @@ import { partialAgents } from "@/lib/agent-list";
 import { fetchConnections, fetchProviders, fetchSkills, useAllAgents, useMe, unwrap } from "@/lib/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
-import { START_WORK_PERMISSION, searchPagesFor } from "@/lib/navigation";
+import { START_WORK_PERMISSION, commandCursor, searchPagesFor } from "@/lib/navigation";
 import { confirmNavigation } from "@/lib/navigation-guard";
 import { useTheme } from "@/lib/theme";
 import { cn, plural } from "@/lib/utils";
@@ -272,7 +272,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
 
   // Results also change when agents finish loading; keep the cursor on a real row.
   React.useEffect(() => {
-    setCursor((value) => Math.min(value, Math.max(0, results.length - 1)));
+    setCursor((value) => commandCursor(value, results.length));
   }, [results.length]);
 
   React.useEffect(() => {
@@ -290,10 +290,10 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
   function onKeyDown(event: React.KeyboardEvent) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setCursor((value) => Math.min(value + 1, results.length - 1));
+      setCursor((value) => commandCursor(value + 1, results.length));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setCursor((value) => Math.max(value - 1, 0));
+      setCursor((value) => commandCursor(value - 1, results.length));
     } else if (event.key === "Enter") {
       event.preventDefault();
       run(results[cursor]);
