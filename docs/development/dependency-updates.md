@@ -4,7 +4,10 @@
 Rust, Node, PostgreSQL, the `setup-helm` action (`helm`), OpenCode, Pi, Claude Code, `gh`,
 `glab`, the Docker CLI and kubectl of the launcher (`launcher`) and the worker tools (yq, kubectl,
 Helm and OpenTofu). Dependabot handles Cargo, npm,
-Docker and GitHub Actions through `.github/dependabot.yml`.
+Docker and GitHub Actions through `.github/dependabot.yml`. One weekly npm entry
+at the repository root covers `apps/*` and `packages/*` through the pnpm workspace.
+Separate member entries can duplicate the same manifest update without updating
+the shared `pnpm-lock.yaml`, which breaks frozen installs.
 
 ## Automated review
 
