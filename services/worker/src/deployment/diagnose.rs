@@ -56,20 +56,14 @@ async fn collect(cfg: &KubernetesClientConfig, t: &Target, attempt: &Attempt) ->
     facts.pod = Some(uid);
     facts.revision = c.revision.as_ref().map(orbit_domain::canonical_checksum);
     facts.running = c.image_id.as_ref().map(orbit_domain::canonical_checksum);
-    if let Ok(desired) = cfg
-        .deployment_inventory(t.connection.to_string(), &scope)
-        .await
-    {
-        if desired.complete {
-            facts.desired = desired
-                .templates
-                .iter()
-                .find(|row| {
-                    row.uid == t.uid && row.deployment == t.name && row.name == c.name && !row.init
-                })
-                .map(|row| orbit_domain::canonical_checksum(&row.image));
-        }
-    }
+    facts.desired = orbit_kubernetes::observation::desired_image(
+        &object,
+        t,
+        attempt.counts.generation,
+        &c.name,
+    )
+    .as_ref()
+    .map(orbit_domain::canonical_checksum);
     for previous in [false, true] {
         let args = json!({"namespace":t.namespace,"name":c.pod,"container":c.name,"podUid":c.pod_uid,
           "revision":c.revision,"previous":previous,"sinceSeconds":180});
@@ -138,4 +132,34 @@ pub(super) async fn run(
         }
     }
     anyhow::bail!("delivery unknown")
+}
+
+#[test]
+fn desired_image_is_bound_to_the_observed_rollout() {
+    use orbit_kubernetes::observation::desired_image;
+    let target = Target {
+        connection: Uuid::nil(),
+        server: "https://k8s.example.test".into(),
+        name: "checkout".into(),
+        namespace: "shop".into(),
+        uid: "target".into(),
+    };
+    let mut deployment = json!({
+        "metadata":{"generation":1,"name":target.name,"namespace":target.namespace,"uid":target.uid},
+        "spec":{"template":{"spec":{"containers":[{"name":"web","image":"web:1"}]}}}
+    });
+    let observed = deployment.clone();
+    deployment["metadata"]["generation"] = json!(2);
+    deployment["spec"]["template"]["spec"]["containers"][0]["image"] = json!("web:2");
+    assert_eq!(
+        desired_image(&observed, &target, 1, "web").as_deref(),
+        Some("web:1")
+    );
+    assert_eq!(desired_image(&deployment, &target, 1, "web"), None);
+    assert_eq!(
+        desired_image(&deployment, &target, 2, "web").as_deref(),
+        Some("web:2")
+    );
+    deployment["metadata"]["uid"] = json!("replacement");
+    assert_eq!(desired_image(&deployment, &target, 2, "web"), None);
 }
