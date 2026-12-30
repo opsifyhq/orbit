@@ -81,7 +81,7 @@ impl Store {
                 // hold the active registration through commit. A pause/resume or
                 // read failure invalidates the preceding part of a healthy window.
                 let sample: Option<(serde_json::Value, Option<DateTime<Utc>>)> = sqlx::query_as(
-                    "SELECT r.payload, authority.eligible_since
+                    "SELECT r.payload, greatest(authority.eligible_since, s.resumed_at)
                      FROM incidents i JOIN intake_records r USING(source_id,key)
                      JOIN intake_sources s ON s.id=i.source_id
                      LEFT JOIN deployment_duties d ON d.source_id=s.id

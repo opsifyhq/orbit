@@ -94,8 +94,8 @@ impl Store {
             'responsibility',d.responsibility_id,'version',d.version,'sequence',s.sequence,
             'active',EXISTS(SELECT FROM active_deployment_duties a WHERE a.source_id=s.id),
             'lastSample',s.last_admitted_at,'lastFailure',d.last_fault,'failureAt',d.fault_at,
-            'stale',(s.lease_until IS NULL OR s.lease_until<=now() OR s.last_admitted_at IS NULL
-                OR s.last_admitted_at<now()-interval '10 seconds' OR coalesce(d.fault_at>=s.last_admitted_at,false)),
+            'stale',(s.paused_at IS NOT NULL OR s.lease_until IS NULL OR s.lease_until<=now() OR s.last_admitted_at IS NULL
+                OR s.last_admitted_at<now()-interval '10 seconds' OR coalesce(greatest(d.fault_at,s.resumed_at)>=s.last_admitted_at,false)),
             'gaps',(SELECT count(*) FROM intake_gaps WHERE source_id=s.id),
             'history',coalesce((SELECT jsonb_agg(x) FROM (SELECT incident_id,owner_id,reason,deadline,attempts,admitted_at,
                 (SELECT i.occurrence FROM incidents i WHERE i.id=incident_id) AS occurrence

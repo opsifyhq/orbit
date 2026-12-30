@@ -1111,5 +1111,32 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         Err(orbit_store::StoreError::Conflict(_))
     ));
     age_resume().await.unwrap();
+    let operator = orbit_store::intake_control::IntakeOperator {
+        reason: "restart observer".into(),
+        ..Default::default()
+    };
+    for paused in [true, false] {
+        assert!(app
+            .store
+            .pause_intake_source(app.org_id, source, paused, &operator)
+            .await
+            .unwrap());
+        assert!(matches!(
+            resolve().await,
+            Err(orbit_store::StoreError::Conflict(_))
+        ));
+        let progress = app
+            .store
+            .deployment_progress(app.org_id, source)
+            .await
+            .unwrap();
+        assert_eq!(progress["stale"], true);
+        assert_eq!(progress["lastFailure"], "denied");
+    }
+    sqlx::query("UPDATE intake_sources SET resumed_at=now()-interval '1 minute' WHERE id=$1")
+        .bind(source)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
     assert_eq!(resolve().await.unwrap(), 4);
 }

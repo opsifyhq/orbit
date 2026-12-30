@@ -52,6 +52,7 @@ async fn current(
        AND r.changed_at>clock_timestamp()-interval '10 seconds'
        AND (r.payload->'window'->>'at')::bigint>=extract(epoch from clock_timestamp())-10
        AND (d.fault_at IS NULL OR d.fault_at<r.changed_at)
+       AND (s.resumed_at IS NULL OR s.resumed_at<r.changed_at)
        AND NOT EXISTS(SELECT FROM deployment_reports WHERE incident_id=i.id)
        FOR UPDATE OF q").bind(source).bind(Json(RESOURCES)).fetch_optional(&mut **tx).await?)
 }
