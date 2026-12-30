@@ -47,7 +47,7 @@ async fn deliver_to(app: &TestApp, hook: &super::output_delivery::Hook) {
     for _ in 0..100 {
         deliver_pending(&app.state).await;
         let finished: bool = sqlx::query_scalar(
-            "SELECT coalesce(bool_and(status IN ('succeeded', 'dead')), false)
+            "SELECT coalesce(bool_and(status NOT IN ('pending', 'sending')), false)
              FROM output_deliveries WHERE org_id = $1",
         )
         .bind(app.org_id)
