@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, Query, State},
     Extension, Json,
 };
-use orbit_contracts::incident::ReviewIncident;
+use orbit_contracts::incident::{HistoryPage, IncidentPage, ReviewIncident};
 use orbit_domain::UserRole;
 use orbit_security::{AuthContext, Permission};
 use orbit_store::incidents::{IncidentSummary, Transition};
@@ -21,14 +21,20 @@ fn require_review(auth: &AuthContext) -> Result<(), ApiError> {
 }
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
-#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query, rename_all = "camelCase")]
 pub struct IncidentQuery {
     pub after: Option<Uuid>,
+    pub recent: Option<bool>,
+    pub before_time: Option<chrono::DateTime<chrono::Utc>>,
+    pub before_id: Option<Uuid>,
 }
 #[derive(serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct HistoryQuery {
     pub after: Option<i64>,
+    pub recent: Option<bool>,
+    pub before: Option<i64>,
 }
 #[utoipa::path(get,path="/api/v1/incidents",tag="incidents",params(IncidentQuery),responses((status=200,body=Vec<IncidentSummary>)))]
 pub async fn list_incidents(
@@ -38,9 +44,22 @@ pub async fn list_incidents(
 ) -> Result<Json<Vec<IncidentSummary>>, ApiError> {
     require_review(&auth)?;
     let Query(q) = query.map_err(|_| ApiError::bad_request("invalid incident cursor"))?;
-    Ok(Json(
-        state.store.list_incidents(auth.org_id, q.after).await?,
-    ))
+    let page = match (
+        q.recent.unwrap_or_default(),
+        q.after,
+        q.before_time,
+        q.before_id,
+    ) {
+        (false, after, None, None) => IncidentPage::After(after),
+        (true, None, None, None) => IncidentPage::Recent(None),
+        (true, None, Some(time), Some(id)) => IncidentPage::Recent(Some((time, id))),
+        _ => {
+            return Err(ApiError::bad_request(
+                "use after, or recent=true with both beforeTime and beforeId",
+            ))
+        }
+    };
+    Ok(Json(state.store.list_incidents(auth.org_id, page).await?))
 }
 #[utoipa::path(get,path="/api/v1/incidents/{id}/history",tag="incidents",params(HistoryQuery),responses((status=200,body=Vec<Transition>)))]
 pub async fn incident_history(
@@ -51,12 +70,22 @@ pub async fn incident_history(
 ) -> Result<Json<Vec<Transition>>, ApiError> {
     require_review(&auth)?;
     let Query(q) = query.map_err(|_| ApiError::bad_request("invalid history cursor"))?;
-    let after = q.after.unwrap_or_default();
-    if after < 0 {
-        return Err(ApiError::bad_request("negative history cursor"));
-    }
-    let rows = state.store.incident_page(auth.org_id, id, after).await?;
-    if rows.is_empty() && after == 0 {
+    let (page, first) = match (q.recent.unwrap_or_default(), q.after, q.before) {
+        (false, after, None) if after.unwrap_or_default() >= 0 => (
+            HistoryPage::After(after.unwrap_or_default()),
+            after.unwrap_or_default() == 0,
+        ),
+        (true, None, before) if before.is_none_or(|v| v > 0) => {
+            (HistoryPage::Recent(before), before.is_none())
+        }
+        _ => {
+            return Err(ApiError::bad_request(
+                "use nonnegative after, or recent=true with a positive before",
+            ))
+        }
+    };
+    let rows = state.store.incident_page(auth.org_id, id, page).await?;
+    if rows.is_empty() && first {
         return Err(ApiError::not_found("incident"));
     }
     Ok(Json(rows))

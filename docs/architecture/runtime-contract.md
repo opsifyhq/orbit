@@ -1128,8 +1128,16 @@ Organization owners and admins with audit read access can list incidents at
 `GET /api/v1/incidents` and inspect `GET /api/v1/incidents/{id}/history`.
 Both endpoints return up to 100 rows. Continue with `after` set to the last
 incident ID or the last transition version respectively. The list includes
-resolved incidents. It exposes source identifiers and sequence numbers,
-without observation keys, raw payloads or credentials.
+resolved incidents. It exposes source identifiers and sequence numbers. Bound
+Deployment duties also identify the configured namespace and Deployment name.
+Observation keys, raw payloads, cluster addresses and credentials stay private.
+
+For operator review, send `recent=true` on every page instead. The list sorts
+by the latest transition time and then incident ID, both descending. Continue
+with `beforeTime` and `beforeId` copied together from the last row's
+`recordedAt` and `id`. History returns the latest version first. Continue with
+`before` set to the last version. Mixing these cursors with `after` is invalid.
+Refresh from the first page to see incidents updated during traversal.
 
 With execution create permission, the same operator can submit a phase and
 severity to `POST /api/v1/incidents/{id}/history` using the current
