@@ -1,9 +1,12 @@
 "use client";
 
 import { LinkTabs } from "@/components/ui/link-tabs";
-import { WORKER_PAGES } from "@/lib/navigation";
+import { workerPagesFor } from "@/lib/navigation";
+import { useMe } from "@/lib/queries";
 
 /** Workers, Harnesses and Worker variables: one subject, three pages. Under the page title. */
 export function WorkerPages() {
-  return <LinkTabs label="Worker pages" tabs={WORKER_PAGES.map(({ href, label }) => ({ href, label }))} />;
+  const pages = workerPagesFor(useMe().data?.permissions);
+  if (pages.length < 2) return null;
+  return <LinkTabs label="Worker pages" tabs={pages.map(({ href, label }) => ({ href, label }))} />;
 }

@@ -19,7 +19,8 @@ import { StatStrip } from "@/components/dashboard/stat-strip";
 import { UsageChart } from "@/components/dashboard/usage-chart";
 import { ExecutionRow } from "@/components/executions/execution-row";
 import { useCan } from "@/components/role-gate";
-import { useAgents, useAttentionAgents, useDashboard } from "@/lib/queries";
+import { navEntriesFor, shellReads } from "@/lib/navigation";
+import { useAgents, useAttentionAgents, useDashboard, useMe } from "@/lib/queries";
 import { runsHref } from "@/lib/run-filters";
 import { plural, relativeTime } from "@/lib/utils";
 
@@ -30,6 +31,32 @@ function failedShare(failed: number, all: number): string {
 }
 
 export default function OverviewPage() {
+  const me = useMe();
+  if (me.isPending) return <Skeleton className="h-64 rounded-xl" />;
+  if (me.isError) return <LoadError title="Could not load your permissions" query={me} />;
+  const { permissions, user } = me.data;
+  const reads = shellReads(permissions);
+  if (reads.activity) return <ActivityOverview showSetup={reads.setup} />;
+
+  // A role without agents or executions still gets a useful destination after signing in.
+  const pages = navEntriesFor(permissions, user.role).flatMap((entry) => entry.pages);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="Overview" description="Pages available to your role." />
+      <ul className="grid gap-3 sm:grid-cols-2">
+        {pages.filter((page) => page.href !== "/").map((page) => (
+          <li key={page.href}>
+            <Link href={page.href} className="flex items-center justify-between rounded-xl border p-4 hover:bg-muted">
+              {page.label} <ArrowRight className="h-4 w-4" aria-hidden />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function ActivityOverview({ showSetup }: { showSetup: boolean }) {
   const dashboard = useDashboard();
   // Archived agents are not "your agents": ask for the current ones, not six of anything.
   const agents = useAgents({ limit: 6, status: "current" });
@@ -114,12 +141,14 @@ export default function OverviewPage() {
         </Callout>
       ) : null}
 
-      <SetupChecklist
-        agentCount={summary?.totalAgents}
-        hasRun={summary ? summary.recentExecutions.length > 0 : undefined}
-        realRunDone={summary?.realRunDone}
-        simulatedRunDone={summary?.simulatedRunDone}
-      />
+      {showSetup && (
+        <SetupChecklist
+          agentCount={summary?.totalAgents}
+          hasRun={summary ? summary.recentExecutions.length > 0 : undefined}
+          realRunDone={summary?.realRunDone}
+          simulatedRunDone={summary?.simulatedRunDone}
+        />
+      )}
 
       {dashboard.isLoadingError ||
       (summary && !summary.totalAgents && !summary.recentExecutions.length) ? null : !summary ? (

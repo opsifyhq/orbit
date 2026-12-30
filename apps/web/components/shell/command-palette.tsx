@@ -33,7 +33,7 @@ import { partialAgents } from "@/lib/agent-list";
 import { fetchConnections, fetchProviders, fetchSkills, useAllAgents, useMe, unwrap } from "@/lib/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
-import { START_WORK_PERMISSION, commandCursor, searchPagesFor } from "@/lib/navigation";
+import { START_WORK_PERMISSION, commandCursor, searchPagesFor, shellReads } from "@/lib/navigation";
 import { confirmNavigation } from "@/lib/navigation-guard";
 import { useTheme } from "@/lib/theme";
 import { cn, plural } from "@/lib/utils";
@@ -87,33 +87,31 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
   const me = useMe().data;
   const permissions = me?.permissions;
   const role = me?.user.role;
-  const agents = useAllAgents({ status: "current", enabled: open });
-  // The other things people jump to. Same keys as the list pages, so an open palette reuses
-  // their cache; fetched only while the palette is open, and a list the user may not read
-  // (403) just contributes nothing.
-  const lookup = { enabled: open, retry: false, staleTime: 30_000 } as const;
+  // Disabling a query still exposes a cached result. Check access when listing commands too.
+  const reads = React.useMemo(() => shellReads(permissions), [permissions]);
+  const agents = useAllAgents({ status: "current", enabled: open && reads.agents });
+  const lookup = (allowed: boolean) => ({ enabled: open && allowed, retry: false, staleTime: 30_000 } as const);
   const skills = useQuery({
-    ...lookup,
+    ...lookup(reads.agents),
     queryKey: queryKeys.skills,
     queryFn: fetchSkills,
   });
   const connections = useQuery({
-    ...lookup,
+    ...lookup(reads.connections),
     queryKey: queryKeys.connections,
     queryFn: fetchConnections,
   });
   const providers = useQuery({
-    ...lookup,
+    ...lookup(reads.providers),
     queryKey: queryKeys.providers,
     queryFn: fetchProviders,
   });
-  const agentTeams = useQuery({ ...lookup, queryKey: queryKeys.agentTeams, queryFn: listAgentTeams });
-  const outputs = useQuery({ ...lookup, queryKey: ["outputs"], queryFn: listOutputs });
+  const agentTeams = useQuery({ ...lookup(reads.harnesses), queryKey: queryKeys.agentTeams, queryFn: listAgentTeams });
+  const outputs = useQuery({ ...lookup(reads.settings), queryKey: ["outputs"], queryFn: listOutputs });
   // A run's ID, pasted from a log or a colleague: looked up, so only one that exists is offered.
   const runId = RUN_ID.test(query.trim()) ? query.trim().toLowerCase() : "";
   const foundRun = useQuery({
-    ...lookup,
-    enabled: open && Boolean(runId),
+    ...lookup(reads.executions && Boolean(runId)),
     queryKey: queryKeys.execution(runId),
     queryFn: async () =>
       unwrap(await api.GET("/api/v1/executions/{execution_id}", { params: { path: { execution_id: runId } } })),
@@ -141,6 +139,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
     }
   }, [open]);
 
+  const visibleAgents = reads.agents ? agents.data : undefined;
   const commands = React.useMemo<Command[]>(() => {
     // Through the unsaved-changes guard, so a dirty form asks before it is left.
     const go = (href: string) => () => {
@@ -165,7 +164,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
       icon: PAGE_ICONS[page.href],
       run: go(page.href),
     }));
-    const agentCommands: Command[] = (agents.data?.items ?? []).map((agent) => ({
+    const agentCommands: Command[] = (visibleAgents?.items ?? []).map((agent) => ({
       id: `agent-${agent.id}`,
       group: "Agents",
       label: agent.name,
@@ -199,36 +198,36 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
       ...resource(
         "Agent teams",
         Workflow,
-        agentTeams.data?.map((team) => ({ id: team.id, name: team.name, keywords: team.description })),
+        (reads.harnesses ? agentTeams.data : undefined)?.map((team) => ({ id: team.id, name: team.name, keywords: team.description })),
         (id) => `/agent-teams/${id}`,
       ),
       ...resource(
         "Skills",
         BookOpen,
-        skills.data?.map((skill) => ({ id: skill.id, name: skill.name, keywords: skill.slug })),
+        (reads.agents ? skills.data : undefined)?.map((skill) => ({ id: skill.id, name: skill.name, keywords: skill.slug })),
         (id) => `/skills/${id}`,
       ),
       ...resource(
         "Connections",
         Cable,
-        connections.data?.map((item) => ({ id: item.id, name: item.name, keywords: item.connectorName })),
+        (reads.connections ? connections.data : undefined)?.map((item) => ({ id: item.id, name: item.name, keywords: item.connectorName })),
         (id) => `/connections/${id}`,
       ),
       ...resource(
         "Model providers",
         Boxes,
-        providers.data?.map((item) => ({ id: item.id, name: item.name, keywords: item.kind })),
+        (reads.providers ? providers.data : undefined)?.map((item) => ({ id: item.id, name: item.name, keywords: item.kind })),
         (id) => `/models/${id}`,
       ),
       ...resource(
         "Notifications",
         Megaphone,
-        outputs.data?.map((item) => ({ id: item.id, name: item.name, keywords: item.kind })),
+        (reads.settings ? outputs.data : undefined)?.map((item) => ({ id: item.id, name: item.name, keywords: item.kind })),
         (id) => `/outputs/${id}`,
       ),
     ];
     const found: Command[] =
-      runId && foundRun.data
+      reads.executions && runId && foundRun.data
         ? [
             {
               id: `run-${runId}`,
@@ -249,7 +248,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
         : [];
     return [...found, ...actions, ...pages, ...agentCommands, ...resources, ...theme];
   }, [
-    agents.data?.items,
+    visibleAgents?.items,
     agentTeams.data,
     skills.data,
     connections.data,
@@ -258,6 +257,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
     runId,
     foundRun.data,
     permissions,
+    reads,
     role,
     router,
     setMode,
@@ -396,9 +396,9 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
                   );
                 })
               )}
-              {query.trim() && partialAgents(agents.data) ? (
+              {query.trim() && partialAgents(visibleAgents) ? (
                 <p role="presentation" className="px-2.5 py-2 text-xs text-muted-foreground">
-                  {partialAgents(agents.data)} The Agents page searches all of them.
+                  {partialAgents(visibleAgents)} The Agents page searches all of them.
                 </p>
               ) : null}
             </div>

@@ -85,7 +85,7 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
       <nav
         data-ink
         aria-label="Primary"
-        className="safe-bottom fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-ink-border bg-ink lg:hidden"
+        className="safe-bottom fixed inset-x-0 bottom-0 z-40 grid auto-cols-fr grid-flow-col border-t border-ink-border bg-ink lg:hidden"
       >
         {primary.map((id) => {
           const entry = entries.find((item) => item.id === id);
@@ -116,7 +116,7 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
                   </span>
                 ) : null}
               </span>
-              {entry?.label ?? "Start work"}
+              <span className="text-center [overflow-wrap:anywhere]">{entry?.label ?? "Start work"}</span>
             </Link>
           );
         })}
