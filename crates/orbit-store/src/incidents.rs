@@ -195,7 +195,7 @@ impl Store {
              WHERE NOT EXISTS (
                  SELECT FROM incident_transitions newer
                  WHERE newer.incident_id=t.incident_id AND newer.version>t.version
-             ) AND i.org_id="
+             ) AND i.org_id=",
         );
         query.push_bind(org);
         match page {
