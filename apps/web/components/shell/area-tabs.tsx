@@ -11,8 +11,10 @@ import { useMe } from "@/lib/queries";
  * with `data-full-editor`: it has its own way back.
  */
 export function AreaTabs({ pathname, signals }: { pathname: string; signals: NavSignals }) {
-  const permissions = useMe().data?.permissions;
-  const area = tabsFor(pathname, permissions);
+  const me = useMe().data;
+  const permissions = me?.permissions;
+  const role = me?.user.role;
+  const area = tabsFor(pathname, permissions, role);
   if (!area) return null;
   return (
     <div className="mb-5 group-has-[[data-full-editor]]/main:hidden lg:-mt-5 lg:mb-6">

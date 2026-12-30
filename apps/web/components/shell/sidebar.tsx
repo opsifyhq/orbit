@@ -100,8 +100,10 @@ export function NavList({
 export function Sidebar({ pathname, signals }: { pathname: string; signals: NavSignals }) {
   const palette = useCommandPalette();
   // Only what this role can use: no entry leads to a page that refuses it.
-  const permissions = useMe().data?.permissions;
-  const entries = navEntriesFor(permissions);
+  const me = useMe().data;
+  const permissions = me?.permissions;
+  const role = me?.user.role;
+  const entries = navEntriesFor(permissions, role);
   const current = locate(pathname)?.entry.id;
   const canStartWork = hasPermission(permissions, START_WORK_PERMISSION);
   // Keep the current page's entry in view when the window is short.

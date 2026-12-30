@@ -8,6 +8,7 @@ import {
   ACCOUNT_PAGES,
   commandCursor,
   entryHref,
+  isWorkPath,
   locate,
   mobilePrimaryFor,
   navEntriesFor,
@@ -182,4 +183,26 @@ test("Down on empty search keeps the first result ready for Enter when it arrive
   assert.equal(commandCursor(cursor + 1, results.length), 1);
   assert.equal(commandCursor(2, results.length), 1);
   assert.equal(commandCursor(1, 1), 0);
+});
+
+test("incident review belongs to Review and needs both administration and audit access", () => {
+  const path = "/work/kubernetes/incidents";
+  const found = (permissions: readonly string[] | undefined, role?: string) =>
+    searchPagesFor(permissions, role).some(({ page }) => page.href === path);
+  for (const role of ["owner", "admin"]) {
+    assert.ok(found(["audit:read"], role));
+    assert.equal(tabsFor(path, admin, role)?.entry.id, "review");
+    assert.equal(found([], role), false);
+    assert.equal(found(undefined, role), false);
+  }
+  for (const role of ["viewer", "operator", "auditor", undefined]) {
+    assert.equal(found(["*"], role), false);
+    assert.equal(tabsFor(path, owner, role), undefined);
+  }
+  for (const href of [path, path + "/id"]) {
+    assert.equal(locate(href)?.entry.id, "review");
+    assert.equal(isWorkPath(href), false);
+    assert.equal(pageNameAt(href), "Incident review");
+  }
+  assert.equal(isWorkPath("/work/kubernetes"), true);
 });

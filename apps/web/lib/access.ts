@@ -345,3 +345,8 @@ export function canActOn(person: { role: string }, context: RoleContext): boolea
   if (context.myRole === "owner") return true;
   return person.role !== "owner" && holdsRole(person.role, context) !== false;
 }
+
+/** The incident API requires both organization administration and the effective audit grant. */
+export function canReviewIncidents(permissions: readonly string[] | undefined, role?: string): boolean {
+  return (role === "owner" || role === "admin") && hasPermission(permissions, "audit:read");
+}

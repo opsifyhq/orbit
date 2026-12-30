@@ -59,11 +59,13 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
   const [open, setOpen] = React.useState(false);
   const focus = useRestoreFocus();
   // Only what this role can use, here and in the More sheet.
-  const permissions = useMe().data?.permissions;
-  const entries = navEntriesFor(permissions);
+  const me = useMe().data;
+  const permissions = me?.permissions;
+  const role = me?.user.role;
+  const entries = navEntriesFor(permissions, role);
   const current = isWorkPath(pathname) ? "work" : locate(pathname)?.entry.id;
   const canStartWork = hasPermission(permissions, START_WORK_PERMISSION);
-  const primary = mobilePrimaryFor(permissions);
+  const primary = mobilePrimaryFor(permissions, role);
   // Start work is its own destination (the button in the More sheet), not one of "More"'s pages.
   // A page whose entry this role does not see (a change opened from its agent) marks nothing.
   const inMore = entries.some((entry) => entry.id === current) && !primary.includes(current ?? "");

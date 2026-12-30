@@ -1,4 +1,4 @@
-import { hasPermission } from "./access.ts";
+import { canReviewIncidents, hasPermission } from "./access.ts";
 
 /** One page of the app that has a place in the navigation. */
 export interface NavPage {
@@ -14,6 +14,8 @@ export interface NavPage {
    * search result are left out. Pages a role can read but not change carry none.
    */
   permission?: string;
+  /** Extra checks for pages that require more than a single permission. */
+  visible?: (permissions: readonly string[] | undefined, role?: string) => boolean;
   /** Other addresses that belong to this page and do not start with `href`. */
   also?: string[];
   /** Pages of its own that show the entry's tabs too (Access: teams, roles, policy). */
@@ -24,8 +26,6 @@ export interface NavPage {
 export interface NavEntry {
   id: string;
   label: string;
-  /** What the entry as a whole needs, on top of what each page needs. */
-  permission?: string;
   /** Set apart from the daily entries. */
   secondary?: boolean;
   /** The page the entry opens for a role that lacks `without`. Everyone else gets the first page. */
@@ -62,12 +62,16 @@ export const NAV_ENTRIES: NavEntry[] = [
   {
     id: "review",
     label: "Review",
-    // Both queues are decided with this permission. Someone who proposed a change reaches it
-    // from its agent or skill.
-    permission: "approvals:decide",
     pages: [
       { href: "/approvals", label: "Approvals", keywords: "review pending human approve reject decide permission", permission: "approvals:decide" },
-      { href: "/changes", label: "Changes", keywords: "proposals review restore rollback versions diff" },
+      // Someone who proposed a change can still reach it from the agent or skill.
+      { href: "/changes", permission: "approvals:decide", label: "Changes", keywords: "proposals review restore rollback versions diff" },
+      {
+        href: "/work/kubernetes/incidents",
+        label: "Incident review",
+        keywords: "kubernetes k8s deployments reports evidence",
+        visible: canReviewIncidents,
+      },
     ],
   },
   {
@@ -162,7 +166,7 @@ export function isActivePath(pathname: string, href: string): boolean {
 
 /** The "Start work" composer. "/workers" is a different page. */
 export function isWorkPath(pathname: string): boolean {
-  return isActivePath(pathname, "/work");
+  return isActivePath(pathname, "/work") && !isActivePath(pathname, "/work/kubernetes/incidents");
 }
 
 /**
@@ -190,10 +194,12 @@ export function locate(pathname: string): { entry: NavEntry; page: NavPage } | u
  * permissions are known (`undefined`) whatever needs one stays out, so it never appears and
  * then vanishes.
  */
-export function navEntriesFor(permissions: readonly string[] | undefined): MenuEntry[] {
+export function navEntriesFor(permissions: readonly string[] | undefined, role?: string): MenuEntry[] {
   const allowed = (permission?: string) => !permission || hasPermission(permissions, permission);
-  return NAV_ENTRIES.filter((entry) => allowed(entry.permission))
-    .map((entry) => ({ ...entry, pages: entry.pages.filter((page) => allowed(page.permission)) }))
+  return NAV_ENTRIES.map((entry) => ({
+    ...entry,
+    pages: entry.pages.filter((page) => allowed(page.permission) && (!page.visible || page.visible(permissions, role))),
+  }))
     .filter((entry) => entry.pages.length > 0)
     .map((entry) => {
       const other = entry.opens && !allowed(entry.opens.without) ? entry.opens.href : undefined;
@@ -209,12 +215,13 @@ export function navEntriesFor(permissions: readonly string[] | undefined): MenuE
 export function tabsFor(
   pathname: string,
   permissions: readonly string[] | undefined,
+  role?: string,
 ): { entry: NavEntry; page: NavPage } | undefined {
   const here = locate(pathname);
   if (!here) return undefined;
   if (pathname !== here.page.href && !here.page.sections?.includes(pathname)) return undefined;
-  const entry = navEntriesFor(permissions).find((item) => item.id === here.entry.id);
-  if (!entry || entry.pages.length < 2) return undefined;
+  const entry = navEntriesFor(permissions, role).find((item) => item.id === here.entry.id);
+  if (!entry || entry.pages.length < 2 || !entry.pages.includes(here.page)) return undefined;
   return { entry, page: here.page };
 }
 
@@ -224,8 +231,8 @@ export function commandCursor(index: number, count: number): number {
 }
 
 /** Every page search can jump to, with the entry it is under when that has another name. */
-export function searchPagesFor(permissions: readonly string[] | undefined): { page: NavPage; under?: string }[] {
-  const menu = navEntriesFor(permissions).flatMap((entry) =>
+export function searchPagesFor(permissions: readonly string[] | undefined, role?: string): { page: NavPage; under?: string }[] {
+  const menu = navEntriesFor(permissions, role).flatMap((entry) =>
     entry.pages.flatMap((page): { page: NavPage; under?: string }[] => {
       const under = page.label === entry.label ? undefined : entry.label;
       const inner = page.href === "/workers" ? WORKER_PAGES.slice(1) : [];
@@ -263,8 +270,8 @@ export function pageNameAt(pathname: string): string | undefined {
  */
 const MOBILE_PRIMARY = ["overview", "executions", "review", "agents", "work", "connections"];
 
-export function mobilePrimaryFor(permissions: readonly string[] | undefined): string[] {
-  const usable = new Set(navEntriesFor(permissions).map((entry) => entry.id));
+export function mobilePrimaryFor(permissions: readonly string[] | undefined, role?: string): string[] {
+  const usable = new Set(navEntriesFor(permissions, role).map((entry) => entry.id));
   if (hasPermission(permissions, START_WORK_PERMISSION)) usable.add("work");
   // Until the permissions are known, only the usual four are candidates, so a place does
   // not step in and then step out again.

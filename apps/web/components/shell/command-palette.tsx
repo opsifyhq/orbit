@@ -84,7 +84,9 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
   const { setMode } = useTheme();
   const focus = useRestoreFocus();
   // Commands and pages this role can use; the rest are not offered.
-  const permissions = useMe().data?.permissions;
+  const me = useMe().data;
+  const permissions = me?.permissions;
+  const role = me?.user.role;
   const agents = useAllAgents({ status: "current", enabled: open });
   // The other things people jump to. Same keys as the list pages, so an open palette reuses
   // their cache; fetched only while the palette is open, and a list the user may not read
@@ -154,7 +156,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
         ? [{ id: "act-agent", group: "Actions", label: "New agent", keywords: "create add guided setup agent studio", icon: Plus, run: go("/agents/new") }]
         : []),
     ];
-    const pages: Command[] = searchPagesFor(permissions).map(({ page, under }) => ({
+    const pages: Command[] = searchPagesFor(permissions, role).map(({ page, under }) => ({
       id: `nav-${page.href}`,
       group: "Go to",
       label: page.label,
@@ -256,6 +258,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
     runId,
     foundRun.data,
     permissions,
+    role,
     router,
     setMode,
   ]);
