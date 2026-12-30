@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { BOM_PATH } from './offline-bom.mjs';
@@ -27,6 +27,9 @@ import {
 const bom = () => JSON.parse(readFileSync(new URL(`../${BOM_PATH}`, import.meta.url), 'utf8'));
 const sha = (data) => `sha256:${createHash('sha256').update(data).digest('hex')}`;
 const PLATFORM = 'linux/amd64';
+const script = fileURLToPath(new URL('./offline-bundle.mjs', import.meta.url));
+const scratch = mkdtempSync(path.join(tmpdir(), 'orbit-offline-test-'));
+after(() => rmSync(scratch, { recursive: true, force: true }));
 
 /** An OCI layout archive as `docker save --platform` writes it, with one attestation. */
 function ociArchive(dir, name, { platform = PLATFORM, layer = `layer of ${name}` } = {}) {
@@ -65,8 +68,8 @@ function ociArchive(dir, name, { platform = PLATFORM, layer = `layer of ${name}`
 
 /** A complete bundle of fixture images. Returns its directory and manifest. */
 async function fixtureBundle({ platform = PLATFORM, skip = [], tag = '1.2.3' } = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'orbit-bundle-'));
-  const work = mkdtempSync(path.join(tmpdir(), 'orbit-bundle-work-'));
+  const dir = mkdtempSync(path.join(scratch, 'orbit-bundle-'));
+  const work = mkdtempSync(path.join(scratch, 'orbit-bundle-work-'));
   mkdirSync(path.join(dir, 'images'));
   mkdirSync(path.join(dir, 'chart'));
   writeFileSync(path.join(dir, 'chart/orbit-1.2.3.tgz'), 'chart');
@@ -116,16 +119,44 @@ test('a bundle rewritten consistently passes on its own and fails against the ex
 
 test('a dry run of an import writes no file', async () => {
   const { dir, manifest } = await fixtureBundle();
-  const cwd = mkdtempSync(path.join(tmpdir(), 'orbit-bundle-cwd-'));
+  const cwd = mkdtempSync(path.join(scratch, 'orbit-bundle-cwd-'));
   const out = path.join(cwd, 'site.yaml');
   writeFileSync(out, 'edited on site');
-  const script = fileURLToPath(new URL('./offline-bundle.mjs', import.meta.url));
+  const expect = await sha256File(path.join(dir, SUMS));
+  writeFileSync(path.join(scratch, 'docker'), '#!/bin/sh\nexit 27\n', { mode: 0o700 });
   const printed = execFileSync(process.execPath, [script, 'import', dir, '--registry', 'registry.site.example/orbit',
-    '--values-out', out, '--dry-run'], { cwd, encoding: 'utf8' });
+    '--values-out', out, `--expect=${expect}`, '--dry-run'], { cwd, encoding: 'utf8', env: { PATH: scratch + path.delimiter + process.env.PATH } });
   assert.equal(readFileSync(out, 'utf8'), 'edited on site');
   assert.deepEqual(readdirSync(cwd), ['site.yaml']);
   assert.ok(printed.includes(siteValues(manifest, 'registry.site.example/orbit')), printed);
   assert.doesNotMatch(printed, /Wrote/);
+});
+
+test('ambiguous import arguments fail before the bundle is read', () => {
+  for (const args of [
+    ['--values-out', '--dry-run'], ['--expect', '--dry-run'], ['--unknown', '--dry-run'],
+    ['--expect=', '--dry-run'], ['--expect=bad', '--dry-run'], ['--dry-run=true'],
+    ['--registry=second.example'], ['--values', 'a.yaml'], ['extra-directory'],
+  ]) {
+    const result = spawnSync(process.execPath, [script, 'import', 'missing', '--registry', 'registry.example', ...args],
+      { cwd: scratch, encoding: 'utf8' });
+    assert.equal(result.status, 1, args.join(' '));
+    assert.match(result.stderr, /offline-bundle:/);
+    assert.doesNotMatch(result.stderr, /SHA256SUMS|ENOENT/);
+  }
+});
+
+test('both checksum spellings enforce the external checksum during an import preview', async () => {
+  const { dir } = await fixtureBundle();
+  const wrong = '0'.repeat(64);
+  for (const args of [['--expect', wrong], [`--expect=${wrong}`]]) {
+    const result = spawnSync(process.execPath,
+      [script, 'import', dir, '--registry=registry.example', ...args, '--dry-run'],
+      { cwd: scratch, encoding: 'utf8', env: { PATH: scratch } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /this is not the bundle that was exported/);
+    assert.equal(result.stdout, '');
+  }
 });
 
 test('a changed, missing or added file is refused', async () => {
@@ -143,7 +174,7 @@ test('an archive whose content is not the recorded image is refused even with fr
   const { dir, manifest } = await fixtureBundle();
   // Replace the NATS archive with another image and recompute the checksums: only the
   // digest chain can tell.
-  const work = mkdtempSync(path.join(tmpdir(), 'orbit-bundle-swap-'));
+  const work = mkdtempSync(path.join(scratch, 'orbit-bundle-swap-'));
   const other = ociArchive(work, 'nats', { layer: 'something else' });
   execFileSync('tar', ['-cf', path.join(dir, 'images/nats.tar'), '-C', other.layout, '.']);
   await sums(dir);
@@ -153,7 +184,7 @@ test('an archive whose content is not the recorded image is refused even with fr
 
 test('a layer that does not match its digest is refused', async () => {
   const { dir } = await fixtureBundle();
-  const work = mkdtempSync(path.join(tmpdir(), 'orbit-bundle-layer-'));
+  const work = mkdtempSync(path.join(scratch, 'orbit-bundle-layer-'));
   execFileSync('tar', ['-xf', path.join(dir, 'images/postgres.tar'), '-C', work]);
   const manifest = JSON.parse(readFileSync(path.join(work, 'index.json'), 'utf8')).manifests[0];
   const layer = JSON.parse(readFileSync(path.join(work, 'blobs/sha256', manifest.digest.slice(7)), 'utf8')).layers[0];
