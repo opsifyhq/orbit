@@ -40,17 +40,25 @@ async fn agent(app: &TestApp, owner: Uuid, connectors: Value, level: u8) -> Uuid
     agent.id
 }
 
-/// Deliver until this test's receiver was reached. The delivery queue is shared by
-/// every test in the database and one pass takes a bounded number from it, so one
-/// pass is not guaranteed to come to this delivery.
+/// A hit is recorded before the HTTP response and may belong to a prior
+/// delivery. Wait for this test organization's durable result too. Callers
+/// distinguish successful delivery from an exhausted delivery with no answer.
 async fn deliver_to(app: &TestApp, hook: &super::output_delivery::Hook) {
     for _ in 0..100 {
         deliver_pending(&app.state).await;
-        if hook.count() > 0 {
+        let finished: bool = sqlx::query_scalar(
+            "SELECT coalesce(bool_and(status IN ('succeeded', 'dead')), false)
+             FROM output_deliveries WHERE org_id = $1",
+        )
+        .bind(app.org_id)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+        if finished && hook.count() > 0 {
             return;
         }
     }
-    panic!("the report's output was never delivered");
+    panic!("the report's output never reached a terminal delivery result");
 }
 
 /// Leave nothing of this test in the shared delivery queue: a delivery this test
