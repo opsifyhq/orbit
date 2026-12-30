@@ -338,7 +338,9 @@ observation alone.
 One open incident permits one diagnostic run. A worker has 30 seconds per
 attempt and at most the duty's attempt budget, capped at three within 180
 seconds. Loss of lease, pause, revoked scope, stale data and confirmed health
-block new delivery. On a read failure the worker can return a partial
+block new delivery. After resuming the duty or its source, wait for a fresh
+reading and a new attempt. Already accepted reports keep their receipts.
+On a read failure the worker can return a partial
 assessment based on the admitted observation. It samples one owned container,
 checks identity around current and previous logs and retains only counts
 and fingerprints. The desired image reference and running image ID are

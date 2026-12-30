@@ -986,6 +986,35 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         send(&app.router, auth_get(&receipt_path, &token)).await.0,
         StatusCode::NOT_FOUND
     );
+    // A quick duty pause cannot revive the previous sample or an in-flight
+    // attempt, even if a fresh sample names the same Deployment generation.
+    assert_eq!(act(&app, &token, id, "pause").await.0, StatusCode::OK);
+    assert_eq!(act(&app, &token, id, "resume").await.0, StatusCode::OK);
+    let progress = app
+        .store
+        .deployment_progress(app.org_id, source)
+        .await
+        .unwrap();
+    assert_eq!(progress["stale"], true);
+    assert_eq!(
+        send(&app.router, submit(delivery.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE intake_records SET changed_at=clock_timestamp() WHERE source_id=$1")
+        .bind(source)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        send(&app.router, submit(delivery.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    // Move the interruption behind the attempt for the accepted-delivery control.
+    sqlx::query("UPDATE responsibilities SET updated_at=now()-interval '1 minute' WHERE id=$1")
+        .bind(id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
     let ((sa, a), (sb, b)) = tokio::join!(
         send(&app.router, submit(delivery.clone())),
         send(&app.router, submit(delivery.clone()))

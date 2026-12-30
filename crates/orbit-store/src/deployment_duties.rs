@@ -95,13 +95,14 @@ impl Store {
             'active',EXISTS(SELECT FROM active_deployment_duties a WHERE a.source_id=s.id),
             'lastSample',s.last_admitted_at,'lastFailure',d.last_fault,'failureAt',d.fault_at,
             'stale',(s.paused_at IS NOT NULL OR s.lease_until IS NULL OR s.lease_until<=now() OR s.last_admitted_at IS NULL
-                OR s.last_admitted_at<now()-interval '10 seconds' OR coalesce(greatest(d.fault_at,s.resumed_at)>=s.last_admitted_at,false)),
+                OR s.last_admitted_at<now()-interval '10 seconds' OR greatest(d.fault_at,s.resumed_at,duty.updated_at)>=s.last_admitted_at),
             'gaps',(SELECT count(*) FROM intake_gaps WHERE source_id=s.id),
             'history',coalesce((SELECT jsonb_agg(x) FROM (SELECT incident_id,owner_id,reason,deadline,attempts,admitted_at,
                 (SELECT i.occurrence FROM incidents i WHERE i.id=incident_id) AS occurrence
             FROM deployment_investigations WHERE source_id=s.id ORDER BY admitted_at DESC LIMIT 50)x),'[]'))
             ,v.spec,coalesce(c.config->'allowedResources','[]'::jsonb)
             FROM deployment_duties d JOIN intake_sources s ON s.id=d.source_id
+            JOIN responsibilities duty ON duty.id=d.responsibility_id
             JOIN responsibility_versions v ON v.responsibility_id=d.responsibility_id AND v.version=d.version
             LEFT JOIN connections c ON c.id=d.connection_id AND c.org_id=d.org_id
             WHERE s.org_id=$1 AND s.id=$2")
