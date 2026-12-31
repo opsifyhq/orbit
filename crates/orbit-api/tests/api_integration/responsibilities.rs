@@ -771,6 +771,7 @@ async fn deployment_binding_reserves_only_the_current_non_retired_version() {
             .await
             .unwrap();
         assert_eq!(progress["active"], false);
+        assert_eq!(progress["stale"], true);
         assert_eq!(progress["version"], 1);
     }
     // Replacement frees the old UID. Retirement frees the new UID, even for
@@ -900,6 +901,9 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
             .unwrap(),
         Admitted::Fenced { .. }
     ));
+    // Dispatch, retry and delivery have to work from PostgreSQL alone.
+    app.bus_healthy
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     let alert = sample(next.generation, 1, now, now - 30, "shop");
     let (a, b) = tokio::join!(api.admit(alert.clone()), api.admit(alert));
     assert!(a.unwrap().durable() && b.unwrap().durable());
@@ -989,12 +993,30 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
     // A quick duty pause cannot revive the previous sample or an in-flight
     // attempt, even if a fresh sample names the same Deployment generation.
     assert_eq!(act(&app, &token, id, "pause").await.0, StatusCode::OK);
+    let (status, paused) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/incidents/deployments/{source}"), &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let checkpoint = &paused["checkpoint"];
+    assert_eq!(checkpoint["dutyState"], "paused");
+    assert_eq!(checkpoint["sourcePaused"], false);
+    assert_eq!(checkpoint["sourceVersion"], 1);
+    assert_eq!(checkpoint["sequence"], 2);
+    assert_eq!(checkpoint["hasPosition"], true);
+    assert!(checkpoint.get("position").is_none());
+    assert!(checkpoint.get("holder").is_none());
+    assert!(checkpoint["leaseUntil"].is_string());
+    assert_eq!(paused["stale"], true);
     assert_eq!(act(&app, &token, id, "resume").await.0, StatusCode::OK);
     let progress = app
         .store
         .deployment_progress(app.org_id, source)
         .await
         .unwrap();
+    assert_eq!(progress["checkpoint"]["sequence"], checkpoint["sequence"]);
+    assert_eq!(progress["checkpoint"]["dutyState"], "active");
     assert_eq!(progress["stale"], true);
     assert_eq!(
         send(&app.router, submit(delivery.clone())).await.0,
@@ -1009,16 +1031,45 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         send(&app.router, submit(delivery.clone())).await.0,
         StatusCode::CONFLICT
     );
-    // Move the interruption behind the attempt for the accepted-delivery control.
-    sqlx::query("UPDATE responsibilities SET updated_at=now()-interval '1 minute' WHERE id=$1")
-        .bind(id)
-        .execute(app.store.pool())
-        .await
-        .unwrap();
+    // Keep the pause intact. Only the retry timer advances. The old
+    // worker must never get a receipt, even if it races its successor.
+    assert_eq!(send(&app.router, claim_request()).await.1, Value::Null);
+    sqlx::query(
+        "UPDATE deployment_attempts SET started_at=now()-interval '31 seconds' WHERE id=$1",
+    )
+    .bind(run.attempt)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
     let ((sa, a), (sb, b)) = tokio::join!(
+        send(&app.router, claim_request()),
+        send(&app.router, claim_request())
+    );
+    assert_eq!((sa, sb), (StatusCode::OK, StatusCode::OK));
+    assert_ne!(a.is_null(), b.is_null());
+    let retry: Attempt = serde_json::from_value(if a.is_null() { b } else { a }).unwrap();
+    assert_eq!(retry.incident, run.incident);
+    assert_ne!(retry.attempt, run.attempt);
+    let previous = delivery;
+    let report = evidence.report(&retry).unwrap();
+    let delivery = json!({"generation":next.generation,"attempt":retry.attempt,"evidence":evidence,"report":report});
+    let ((stale_status, _), (sa, a), (sb, b)) = tokio::join!(
+        send(&app.router, submit(previous)),
         send(&app.router, submit(delivery.clone())),
         send(&app.router, submit(delivery.clone()))
     );
+    assert_eq!(stale_status, StatusCode::CONFLICT);
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM deployment_attempts WHERE incident_id=$1),
+        (SELECT count(*) FROM deployment_reports WHERE incident_id=$1 AND attempt_id=$2),
+        (SELECT count(*) FROM deployment_inbox WHERE incident_id=$1)",
+    )
+    .bind(run.incident)
+    .bind(retry.attempt)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, 1, 1));
     assert_eq!(sa, StatusCode::OK, "{a}");
     assert_eq!(sb, StatusCode::OK, "{b}");
     assert_eq!(a, b);
@@ -1161,6 +1212,9 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
             .unwrap();
         assert_eq!(progress["stale"], true);
         assert_eq!(progress["lastFailure"], "denied");
+        assert_eq!(progress["checkpoint"]["sourcePaused"], paused);
+        assert_eq!(progress["checkpoint"]["sequence"], 3);
+        assert!(!progress.to_string().contains(&operator.reason));
     }
     sqlx::query("UPDATE intake_sources SET resumed_at=now()-interval '1 minute' WHERE id=$1")
         .bind(source)
@@ -1168,4 +1222,45 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         .await
         .unwrap();
     assert_eq!(resolve().await.unwrap(), 4);
+
+    // Advance the clock by aging the previous health sample and the new
+    // failure window. Two replicas see the same sustained recurrence.
+    let now = chrono::Utc::now().timestamp();
+    sqlx::query("UPDATE intake_records SET payload=jsonb_set(payload::jsonb,'{window,at}',to_jsonb($2::bigint))::json WHERE source_id=$1")
+        .bind(source).bind(now-6).execute(app.store.pool()).await.unwrap();
+    let recurrence = |after, at, since| {
+        let mut batch = sample(next.generation, after, at, since, "shop");
+        let Record::State { revision, .. } = &mut batch.records[0] else {
+            unreachable!()
+        };
+        *revision = Revision::Opaque {
+            value: format!("repeat-{at}"),
+        };
+        batch
+    };
+    assert!(api
+        .admit(recurrence(3, now - 5, now - 5))
+        .await
+        .unwrap()
+        .durable());
+    sqlx::query("UPDATE intake_records SET payload=jsonb_set(payload::jsonb,'{window,since}',to_jsonb($2::bigint))::json WHERE source_id=$1")
+        .bind(source).bind(now-30).execute(app.store.pool()).await.unwrap();
+    let repeated = recurrence(4, now, now - 30);
+    let (a, b) = tokio::join!(api.admit(repeated.clone()), api.admit(repeated));
+    assert!(a.unwrap().durable() && b.unwrap().durable());
+    let progress = app
+        .store
+        .deployment_progress(app.org_id, source)
+        .await
+        .unwrap();
+    let history = progress["history"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["occurrence"], 2);
+    assert_eq!(history[0]["previous_incident_id"], json!(run.incident));
+    assert_eq!(history[0]["reason"], "cooldown");
+    assert_eq!(history[0]["attempts"], 0);
+    assert_eq!(history[1]["previous_incident_id"], Value::Null);
+    let (status, answer) = send(&app.router, claim_request()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, Value::Null);
 }

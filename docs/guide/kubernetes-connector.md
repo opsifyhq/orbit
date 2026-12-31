@@ -135,8 +135,8 @@ A valid contract alone does not establish worker isolation or enable dispatch.
 | Identity | Allowed access | Refuse or disable when |
 | --- | --- | --- |
 | Launcher | Only the configured worker lifecycle permissions | A workload would inherit launcher credentials |
-| Observer | List and watch Deployments, pods and warning events in scope. Read ReplicaSets if resolving ownership | Access is denied, the cursor is stale or ownership cannot be established |
-| Investigator | Get the named Deployment, list and get pods, list events, optionally get pods/log | No isolated reader, wildcard namespace or ambient kubeconfig |
+| Observer | Get only the named Deployment | Access is denied, the cursor is stale or ownership cannot be established |
+| Investigator | Get the named Deployment, list and get pods, list ReplicaSets and events, get pods/log | No isolated reader, wildcard namespace or ambient kubeconfig |
 | Recovery | No credential in this path | Always disabled during diagnosis |
 
 Use a dedicated worker setup without a mounted service-account token,
@@ -266,7 +266,18 @@ value in angle brackets.
 
 **How it decides**
 
-- The observer reads every five seconds. More than ten seconds between two readings is a gap,
+- The default observer uses a named GET every five seconds. To opt in to
+  earlier notification, add `"watch": true` to the settings file and allow
+  `list` and `watch` on Deployments with `resourceNames` restricted to that name.
+  Both requests use a `metadata.name` field selector. Do not grant a namespace-wide
+  list to work around a denial. Each cycle waits two seconds, watches for up
+  to three seconds, then samples a fresh list even when the watch is quiet.
+  The reader uses the collection version and rejects a replacement UID.
+  An expired version records a gap and restarts the window with a new list.
+  A new worker lists from scratch and uses the durable readiness window.
+  This option covers the named Deployment only. Pod and warning correlation
+  still uses bounded snapshots during diagnosis.
+- More than ten seconds between two readings is a gap,
   and the count of unready seconds starts again.
 - After 30 unready seconds ORBIT opens one incident and stores one investigation request with
   it.
@@ -293,6 +304,12 @@ value in angle brackets.
 - `GET /api/v1/incidents/deployments/{source}` shows the last reading, whether it is stale,
   gaps, the last failure and the latest 50 openings. It needs `audit:read` and the Owner or
   Admin role. `/api/v1/incidents/{id}/history` follows one incident.
+  Inspect `checkpoint` for the source version, admitted sequence, position presence,
+  duty state, source pause, lease expiry, last catch-up, source resume, last gap
+  and rejection count and time. A pause preserves the position. Compare sequences
+  only within a source. The raw cursor stays private. A catch-up time records the
+  reader's last confirmation and cannot prove that the current sample is fresh.
+  Check `active` and `stale` before relying on a reading.
 - **Pause** and **resume** the responsibility (`POST …/pause`, `…/resume`) to stop and start
   the readings.
 - In an incident a person can take ownership, raise the severity to critical and resolve it.
@@ -329,11 +346,20 @@ If resources are missing, review the connection scope with its owner.
 These checks cover saved configuration only. Verify the service account's
 actual reads separately.
 
-Configure the observer settings with a `diagnosis` object
+Keep `tokenFile` scoped to the named Deployment. Set a separate top-level
+`investigatorTokenFile` for the investigator account and configure a `diagnosis` object
 containing `revision` (40 hex characters) and `imageDigest` (`sha256:` and
 64 hex characters). These are declarations. Verify the running worker
 independently when qualifying a deployment. Leave the field absent for
 observation alone.
+
+**Upgrade:** Before restarting a worker configured for diagnosis, add
+`investigatorTokenFile`. Without that setting the new worker refuses to start.
+An unreadable, empty or identical investigator token blocks new diagnostic claims
+while observation continues. The worker reloads tokens before each attempt.
+Different token strings can still represent the same principal. Verify both
+identities and their effective permissions independently. Both mounts are
+readable by this deterministic process. This does not isolate a general harness.
 
 One open incident permits one diagnostic run. A worker has 30 seconds per
 attempt and at most the duty's attempt budget, capped at three within 180

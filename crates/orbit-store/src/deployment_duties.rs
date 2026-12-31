@@ -93,12 +93,22 @@ impl Store {
         let (mut progress,spec,resources):(Value,Value,Value)=sqlx::query_as("SELECT jsonb_build_object(
             'responsibility',d.responsibility_id,'version',d.version,'sequence',s.sequence,
             'active',EXISTS(SELECT FROM active_deployment_duties a WHERE a.source_id=s.id),
+            'checkpoint',jsonb_build_object(
+                'sourceVersion',s.version,'sequence',s.sequence,'hasPosition',s.position IS NOT NULL,
+                'dutyState',duty.state,'sourcePaused',s.paused_at IS NOT NULL,
+                'leaseUntil',s.lease_until,'caughtUpAt',s.caught_up_at,'resumedAt',s.resumed_at,
+                'lastGapAt',(SELECT max(recorded_at) FROM intake_gaps WHERE source_id=s.id),
+                'rejections',(SELECT count(*) FROM intake_rejections WHERE source_id=s.id),
+                'lastRejectionAt',(SELECT max(rejected_at) FROM intake_rejections WHERE source_id=s.id)),
             'lastSample',s.last_admitted_at,'lastFailure',d.last_fault,'failureAt',d.fault_at,
             'stale',(s.paused_at IS NOT NULL OR s.lease_until IS NULL OR s.lease_until<=now() OR s.last_admitted_at IS NULL
                 OR s.last_admitted_at<now()-interval '10 seconds' OR greatest(d.fault_at,s.resumed_at,duty.updated_at)>=s.last_admitted_at),
             'gaps',(SELECT count(*) FROM intake_gaps WHERE source_id=s.id),
             'history',coalesce((SELECT jsonb_agg(x) FROM (SELECT incident_id,owner_id,reason,deadline,attempts,admitted_at,
-                (SELECT i.occurrence FROM incidents i WHERE i.id=incident_id) AS occurrence
+                (SELECT i.occurrence FROM incidents i WHERE i.id=incident_id) AS occurrence,
+                (SELECT prior.id FROM incidents i JOIN incidents prior
+                    ON prior.org_id=i.org_id AND prior.source_id=i.source_id AND prior.key=i.key
+                    AND prior.occurrence=i.occurrence-1 WHERE i.id=incident_id) AS previous_incident_id
             FROM deployment_investigations WHERE source_id=s.id ORDER BY admitted_at DESC LIMIT 50)x),'[]'))
             ,v.spec,coalesce(c.config->'allowedResources','[]'::jsonb)
             FROM deployment_duties d JOIN intake_sources s ON s.id=d.source_id
@@ -107,6 +117,11 @@ impl Store {
             LEFT JOIN connections c ON c.id=d.connection_id AND c.org_id=d.org_id
             WHERE s.org_id=$1 AND s.id=$2")
         .bind(org).bind(source).fetch_optional(&self.pool).await?.ok_or_else(||StoreError::NotFound("deployment duty".into()))?;
+        // A retired or superseded source cannot establish current health
+        // even while its final lease and sample are within their time limits.
+        if progress["active"] != true {
+            progress["stale"] = json!(true);
+        }
         // These are static prerequisites, not proof a worker or its live RBAC is ready.
         // Return only known resource names, never the connection or version itself.
         let missing: Vec<_> = RESOURCES

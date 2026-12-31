@@ -2020,6 +2020,82 @@ users:
             .all(|(line, _)| line.starts_with("GET /api/v1/namespaces/demo/pods")));
     }
     #[tokio::test]
+    async fn named_watch_relists_after_expiry_without_carrying_over_the_window() {
+        use crate::observation::DeploymentReader;
+        use orbit_contracts::intake::{testing::ReferenceAdmission, turn, SourceReader};
+        use std::sync::atomic::{AtomicI64, Ordering};
+        use uuid::Uuid;
+        static CLOCK: AtomicI64 = AtomicI64::new(0);
+        fn now() -> i64 {
+            CLOCK.load(Ordering::SeqCst)
+        }
+        let (server,client) = MockApiServer::start(|line| {
+            let at = now();
+            let item = json!({"apiVersion":"apps/v1","kind":"Deployment",
+                "metadata":{"namespace":"demo","uid":"original","name":"api","generation":2,"resourceVersion":"10"},
+                "spec":{"replicas":2},"status":{"observedGeneration":2,"availableReplicas":1}});
+            if line.contains("watch=true") {
+                return match at {
+                    5 => (200,json!("")),
+                    10 => (410,json!({})),
+                    15 => (200,json!({"type":"ERROR","object":{"code":410}})),
+                    20 => (200,json!({"type":"MODIFIED","object":item})),
+                    25 => (403,json!({"message":"sensitive"})),
+                    _ => (200,json!({"type":"DELETED","object":item})),
+                }
+            }
+            if line.contains("/deployments/api ") {return (200,item)}
+            (200,json!({"apiVersion":"apps/v1","kind":"DeploymentList",
+                "metadata":{"resourceVersion":"11"},"items":[item]}))
+        },json!({"namespaces":["demo"],"allowedResources":["deployments"]})).await;
+        let mut reader =
+            DeploymentReader::new(client, Uuid::now_v7(), "demo", "api", "original").unwrap();
+        reader.set_clock(now);
+        reader.set_watch(Default::default());
+        let admission = ReferenceAdmission::new();
+        let source = admission
+            .add_source(Uuid::now_v7(), reader.descriptor())
+            .unwrap();
+        let lease = admission.take_lease(source);
+        for at in (0..=20).step_by(5) {
+            CLOCK.store(at, Ordering::SeqCst);
+            turn(&mut reader, &admission, &lease, 1).await.unwrap();
+        }
+        let picture = admission.picture(source);
+        assert_eq!(picture.gaps.len(), 2);
+        assert_eq!(picture.states["original"].payload["window"]["since"], 15);
+        for (at, reason) in [
+            (25, "source access denied"),
+            (30, "Deployment identity changed or terminating"),
+        ] {
+            CLOCK.store(at, Ordering::SeqCst);
+            assert_eq!(reader.wait_for_change("11").await.unwrap_err().0, reason);
+        }
+        let lines = server.requests();
+        assert_eq!(
+            lines.iter().filter(|(l, _)| l.contains("limit=2")).count(),
+            5
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|(l, _)| l.contains("watch=true"))
+                .count(),
+            6
+        );
+        for (line, _) in lines {
+            assert!(line.starts_with("GET /apis/apps/v1/namespaces/demo/deployments"));
+            assert!(
+                line.contains("/deployments/api ")
+                    || line.contains("fieldSelector=metadata.name%3Dapi")
+            );
+            if line.contains("watch=true") {
+                assert!(line.contains("timeoutSeconds=3") && line.contains("resourceVersion=11"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn one_readiness_opening_survives_takeover_without_a_resource_change() {
         use crate::observation::DeploymentReader;
         use orbit_contracts::intake::{testing::ReferenceAdmission, turn, SourceReader, Turn};
