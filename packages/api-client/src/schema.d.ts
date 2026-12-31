@@ -1534,6 +1534,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/incidents/deployments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Review durable evidence only. No cluster call, execution or new registration. */
+        get: operations["deployment_assessment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/incidents/deployments/{source}": {
         parameters: {
             query?: never;
@@ -5157,6 +5174,27 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+        };
+        /**
+         * @description Only registered, non-retired identities on the requested connection.
+         *     Multiple UIDs can share a name during replacement. Never guess which is live.
+         */
+        DeploymentAssessment: {
+            active: boolean;
+            /** Format: int64 */
+            available?: number | null;
+            /** Format: int64 */
+            desired?: number | null;
+            fresh: boolean;
+            /** Format: uuid */
+            incident?: string | null;
+            lastFailure?: string | null;
+            /** Format: date-time */
+            observedAt?: string | null;
+            reason?: string | null;
+            /** Format: uuid */
+            source: string;
+            uid: string;
         };
         DiagnosisReceipt: {
             /** Format: date-time */
@@ -13047,6 +13085,52 @@ export interface operations {
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    deployment_assessment: {
+        parameters: {
+            query: {
+                connection: string;
+                namespace: string;
+                name: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentAssessment"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            /** @description No registered observer */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Multiple registered UIDs */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };

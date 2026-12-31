@@ -985,6 +985,24 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
     assert_eq!(list[0]["namespace"], "shop");
     assert_eq!(list[0]["deployment"], "checkout");
     assert!(list[0].get("payload").is_none());
+    let lookup = |connection: Uuid, ns: &str| {
+        auth_get(&format!("/api/v1/incidents/deployments?connection={connection}&namespace={ns}&name=checkout"),&token)
+    };
+    let (status, assessment) = send(&app.router, lookup(connection, "shop")).await;
+    assert_eq!(status, StatusCode::OK, "{assessment}");
+    assert_eq!(assessment["incident"], json!(run.incident));
+    assert_eq!(assessment["uid"], uid);
+    assert_eq!(assessment["available"], 0);
+    assert_eq!(assessment["desired"], 2);
+    assert_eq!(assessment["fresh"], true);
+    assert_eq!(
+        send(&app.router, lookup(connection, "other")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(&app.router, lookup(Uuid::now_v7(), "shop")).await.0,
+        StatusCode::NOT_FOUND
+    );
     let receipt_path = format!("/api/v1/incidents/{}/report", run.incident);
     assert_eq!(
         send(&app.router, auth_get(&receipt_path, &token)).await.0,
@@ -999,6 +1017,9 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    let (_, inactive) = send(&app.router, lookup(connection, "shop")).await;
+    assert_eq!(inactive["active"], false);
+    assert_eq!(inactive["fresh"], false);
     let checkpoint = &paused["checkpoint"];
     assert_eq!(checkpoint["dutyState"], "paused");
     assert_eq!(checkpoint["sourcePaused"], false);

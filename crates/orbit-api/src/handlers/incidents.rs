@@ -200,3 +200,31 @@ pub async fn diagnosis_receipt(
         .map(Json)
         .map_err(|_| ApiError::internal("invalid stored receipt"))
 }
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AssessmentQuery {
+    pub connection: Uuid,
+    pub namespace: String,
+    pub name: String,
+}
+
+/// Review durable evidence only. No cluster call, execution or new registration.
+#[utoipa::path(get,path="/api/v1/incidents/deployments",tag="incidents",params(AssessmentQuery),
+responses((status=200,body=orbit_store::deployment_duties::DeploymentAssessment),
+(status=404,description="No registered observer"),(status=409,description="Multiple registered UIDs")))]
+pub async fn deployment_assessment(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    query: Result<Query<AssessmentQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<orbit_store::deployment_duties::DeploymentAssessment>, ApiError> {
+    require_review(&auth)?;
+    auth.require(Permission::ConnectionsRead)?;
+    let Query(q) = query.map_err(|_| ApiError::bad_request("invalid Deployment lookup"))?;
+    state
+        .store
+        .deployment_assessment(auth.org_id, q.connection, &q.namespace, &q.name)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("no registered observer"))
+}

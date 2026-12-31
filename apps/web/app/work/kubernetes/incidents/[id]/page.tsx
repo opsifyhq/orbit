@@ -51,13 +51,19 @@ function Incident({ id }: { id: string }) {
         <article className="space-y-5 rounded-xl border p-4 sm:p-6">
           <h2 className="text-lg font-semibold">{item.report.title}</h2>
           <p>Accepted by the internal inbox at {formatDateTime(item.acceptedAt)}</p>
+          {!item.provenanceVerified || !item.assessment ?
+            <Callout tone="warning" title="Historical content check only">The original delivery context could not be verified.</Callout> :
+            <Callout tone={item.assessment.partial ? "warning" : "info"} title={item.assessment.partial ? "Partial assessment" : "Sampled container covered"}>
+              {item.assessment.partial && <p>Missing or incomplete evidence · {item.assessment.missing.join(", ")}</p>}
+              <p>Replayed from stored evidence. This does not confirm recovery.</p>
+            </Callout>}
           {item.report.sections.map((s) => (
             <section key={s.heading}>
               <h3 className="font-medium">{s.heading}</h3>
               <p className="whitespace-pre-line text-sm text-muted-foreground">{s.body}</p>
             </section>
           ))}
-          <details className="text-sm">
+          <details className="break-all text-sm">
             <summary className="cursor-pointer">Verify receipt and worker evidence</summary>
             <p className="mt-3">Receipt {item.receiptId}</p>
             <p>Digest {item.digest}</p>

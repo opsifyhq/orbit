@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deploymentName, namespaceCheck } from "./namespace-check.ts";
+import { deploymentName, namespaceCheck, observationLabel } from "./namespace-check.ts";
 
 const config = { defaultNamespace: "demo", allowedResources: ["pods", "deployments", "events"] };
 const reader = { config, scopes: ["deployments.get", "pods.list", "events.list"], status: "active", hasCredential: true, connectorSlug: "kubernetes" };
@@ -23,4 +23,20 @@ test("unknown, broad, incomplete and inactive readers cannot pass", () => {
 test("a Deployment is a name, never a path", () => {
   assert.ok(deploymentName("api-v2.test"));
   for (const name of ["", "apps/api", "a..b", "api.", "-a", "foo bar", "a".repeat(254)]) assert.ok(!deploymentName(name));
+});
+
+test("the diagnostic ownership lookup does not imply write access", () => {
+  const full = { ...reader, scopes: [...reader.scopes, "replicasets.list"],
+    config: { ...config, allowedResources: [...config.allowedResources, "replicasets"] } };
+  assert.deepEqual(namespaceCheck(full).problems, []);
+  assert.ok(namespaceCheck({ ...full, scopes: [...full.scopes, "replicasets.delete"] }).problems.length);
+});
+
+test("old or paused replica counts cannot establish health", () => {
+  const sample = { active: true, fresh: true, available: 2, desired: 2 };
+  assert.match(observationLabel(sample), /at last observation/);
+  assert.match(observationLabel({ ...sample, available: 0 }), /Fewer/);
+  assert.match(observationLabel({ ...sample, active: false }), /paused/);
+  for (const change of [{ fresh: false }, { desired: 0 }, { available: null }])
+    assert.match(observationLabel({ ...sample, ...change }), /No fresh/);
 });

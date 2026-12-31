@@ -478,6 +478,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::incidents::observe_deployment),
         )
         .route(
+            "/api/v1/incidents/deployments",
+            get(handlers::incidents::deployment_assessment),
+        )
+        .route(
             "/api/v1/incidents/deployments/{source}",
             get(handlers::incidents::deployment_progress),
         )

@@ -404,3 +404,11 @@ API rollout before relying on provenance checks. Historical reports with
 `provenanceVerified: false` have no replayed assessment. Their original
 delivery remains visible. Restart replay is covered by
 `./scripts/test-decision-restart.sh`.
+
+From **Start work → Check namespace access**, select the connection,
+namespace and Deployment name, then **Check stored observations**.
+This lookup requires connection read access and incident review rights.
+It reads the latest registered sample and incident from PostgreSQL without
+contacting Kubernetes. A missing observer, competing UIDs, expired lease or
+stale sample leaves readiness unknown. Use the UID to check the identity
+before following a historical report. **Stop reviewing** ends polling.
