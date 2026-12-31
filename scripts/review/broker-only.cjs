@@ -684,6 +684,13 @@ async function main() {
       githubRead.run.delivery.result,
   );
 
+  // Delivery can finish before the source labels do. Wait for the accepted
+  // assessment's control-plane writes before starting the no-write window.
+  await until(
+    () => sql("select state from team_issue_sync where operation='labels' and team_run_id='" + githubRead.id + "'") === "synchronized",
+    "GitHub assessment label synchronization",
+  );
+
   // 4. Setup that would hand the agent a credential is refused before anything runs,
   //    with what to change.
   console.log("4. setup errors name the fix");

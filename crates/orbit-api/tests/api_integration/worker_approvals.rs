@@ -9921,6 +9921,16 @@ async fn a_worker_finishes_its_runs_before_an_upgrade_replaces_it() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 
+    let review = app
+        .store
+        .create_approval(
+            app.org_id,
+            running,
+            json!({"action":"review"}),
+            Some(chrono::Utc::now() + chrono::Duration::minutes(15)),
+        )
+        .await
+        .unwrap();
     let upgrade = || async {
         orbit_api::background::reconcile_worker_tags_in(&app.state, Some(app.org_id), "next")
             .await
@@ -9939,9 +9949,19 @@ async fn a_worker_finishes_its_runs_before_an_upgrade_replaces_it() {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
         assert_eq!(claim_as(&app, &token, &worker_id).await, None);
+        let pending = app.store.get_approval(app.org_id, review.id).await.unwrap();
+        assert_eq!(pending.status, "pending");
+        assert_eq!(pending.expires_at, review.expires_at);
         assert!(launcher.stops.lock().unwrap().is_empty());
     }
 
+    let decision = app
+        .store
+        .decide_approval(app.org_id, review.id, "approved", user, None)
+        .await
+        .unwrap();
+    assert_eq!(decision.status, "approved");
+    assert_eq!(decision.execution_id, running);
     let (status, body) = send(
         &app.router,
         worker_request(

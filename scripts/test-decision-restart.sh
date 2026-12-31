@@ -30,6 +30,17 @@ sql() {
 
 connect
 suite=(cargo test --locked -p orbit-api --test api_integration)
+if [[ "${1:-}" == --worker-loss ]]; then
+    "${suite[@]}" -- --ignored --exact work_runs::seed_interrupted_read | grep -F '1 passed'
+    org="$(sql "SELECT org_id FROM approvals WHERE status='pending'")"
+    [[ -n "$org" ]]
+    docker stop "$container" >/dev/null
+    sleep 95
+    docker start "$container" >/dev/null
+    connect
+    ORBIT_TEST_RESTART_ORG="$org" "${suite[@]}" -- --ignored --exact work_runs::recover_interrupted_read | grep -F '1 passed'
+    exit 0
+fi
 "${suite[@]}" -- --exact \
     work_runs::a_report_runs_once_and_completes_only_when_its_output_was_delivered \
     work_runs::a_teams_report_runs_through_its_steps_and_completes_when_its_output_was_delivered
