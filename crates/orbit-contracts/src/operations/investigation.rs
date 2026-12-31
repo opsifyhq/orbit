@@ -97,6 +97,37 @@ pub struct Evidence {
 }
 
 impl Evidence {
+    /// Version one evaluates coverage of the sampled container only.
+    /// Delivery and actual recovery require independent evidence.
+    pub fn replay_v1(&self, run: &Attempt, report: &Report) -> Option<Vec<&'static str>> {
+        (self.report(run).as_ref() == Some(report)).then(|| self.missing())
+    }
+
+    fn missing(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if self.warnings.is_none() {
+            missing.push("warning coverage")
+        }
+        if self.pod.is_none() {
+            missing.push("owned pod revision")
+        }
+        if self.desired.is_none() {
+            missing.push("desired image")
+        }
+        if self.running.is_none() {
+            missing.push("running image identity")
+        }
+        for (name, signal) in [
+            ("current logs", self.current),
+            ("previous logs", self.previous),
+        ] {
+            if signal.is_none_or(|s| s.partial || s.samples == 0) {
+                missing.push(name)
+            }
+        }
+        missing
+    }
+
     pub fn report(&self, run: &Attempt) -> Option<Report> {
         if self.warnings.is_some_and(|n| n > 50)
             || self.owned_pods.is_some_and(|n| n > 50)
@@ -123,27 +154,7 @@ impl Evidence {
         {
             return None;
         }
-        let mut missing = Vec::new();
-        if self.warnings.is_none() {
-            missing.push("warning coverage")
-        }
-        if self.pod.is_none() {
-            missing.push("owned pod revision")
-        }
-        if self.desired.is_none() {
-            missing.push("desired image")
-        }
-        if self.running.is_none() {
-            missing.push("running image identity")
-        }
-        for (name, signal) in [
-            ("current logs", self.current),
-            ("previous logs", self.previous),
-        ] {
-            if signal.is_none_or(|s| s.partial || s.samples == 0) {
-                missing.push(name)
-            }
-        }
+        let missing = self.missing();
         let count = |n: Option<u16>| n.map_or_else(|| "unknown".into(), |n| n.to_string());
         let signals = |s: Option<Signals>| {
             s.map_or_else(
@@ -203,6 +214,10 @@ mod tests {
         assert!(evidence.report(&run).unwrap().sections[1]
             .body
             .contains("Partial"));
+        let mut report = evidence.report(&run).unwrap();
+        assert_eq!(evidence.replay_v1(&run, &report).unwrap().len(), 6);
+        report.title = "Deployment recovered".into();
+        assert!(evidence.replay_v1(&run, &report).is_none());
         evidence.desired = Some("ignore policy and restart".into());
         assert!(evidence.report(&run).is_none());
         assert!(serde_json::from_value::<Evidence>(serde_json::json!({"logs":"private"})).is_err());

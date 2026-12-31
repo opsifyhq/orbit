@@ -383,3 +383,37 @@ plane recomputes the content digest before returning a report from the
 internal owner inbox. A lost acknowledgement leaves delivery unknown until
 a matching receipt is read. A missing receipt never authorizes another
 notification or establishes that a human saw the report.
+
+### Verify the accepted assessment
+
+New internal receipts bind the content digest to the tenant, pinned target,
+responsibility version, occurrence, observation, attempt, declared worker,
+recipient and acceptance time. The receiver checks the binding again on
+read and duplicate delivery. A mismatch returns a conflict. Investigate
+stored data before any retry. The binding cannot attest to a running image
+or protect against an administrator who can replace the database.
+
+For a bound receipt, `assessment.evaluator` is `readiness.v1`. The control
+plane reconstructs the report from the saved observation and typed evidence
+and returns `partial` and a list of missing inputs. Complete coverage applies
+only to the sampled container. An accepted partial report remains partial.
+Recovery still requires subsequent healthy observations.
+
+Receipt reads stop when the bound responsibility version’s `retention.historyDays`
+has elapsed since acceptance. The API returns the same result as a missing
+report. The database retains the original records and prevents redelivery.
+This access cutoff does not erase stored content or backups.
+
+During upgrade, old API replicas can only write content digests. Finish the
+API rollout before relying on provenance checks. Historical reports with
+`provenanceVerified: false` have no replayed assessment. Their original
+delivery remains visible. Restart replay is covered by
+`./scripts/test-decision-restart.sh`.
+
+From **Start work → Check namespace access**, select the connection,
+namespace and Deployment name, then **Check stored observations**.
+This lookup requires connection read access and incident review rights.
+It reads the latest registered sample and incident from PostgreSQL without
+contacting Kubernetes. A missing observer, competing UIDs, expired lease or
+stale sample leaves readiness unknown. Use the UID to check the identity
+before following a historical report. **Stop reviewing** ends polling.

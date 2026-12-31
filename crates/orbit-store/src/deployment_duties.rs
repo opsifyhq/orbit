@@ -172,3 +172,59 @@ pub(crate) async fn enqueue(tx: &mut Transaction<'_, Postgres>, source: Uuid) ->
     .bind(source).execute(&mut **tx).await?;
     Ok(())
 }
+
+/// Only registered, non-retired identities on the requested connection.
+/// Multiple UIDs can share a name during replacement. Never guess which is live.
+#[derive(serde::Serialize, utoipa::ToSchema, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentAssessment {
+    pub source: Uuid,
+    pub uid: String,
+    pub active: bool,
+    pub fresh: bool,
+    pub observed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub available: Option<i64>,
+    pub desired: Option<i64>,
+    pub last_failure: Option<String>,
+    pub incident: Option<Uuid>,
+    pub reason: Option<String>,
+}
+
+impl Store {
+    pub async fn deployment_assessment(
+        &self,
+        org: Uuid,
+        connection: Uuid,
+        namespace: &str,
+        name: &str,
+    ) -> StoreResult<Option<DeploymentAssessment>> {
+        let rows = sqlx::query_as(
+            "SELECT d.source_id AS source,d.target->>'uid' AS uid,a.source_id IS NOT NULL AS active,
+               coalesce(a.source_id IS NOT NULL AND s.lease_until>clock_timestamp()
+                  AND greatest(d.fault_at,s.resumed_at,duty.updated_at)<r.changed_at
+                  AND r.present AND to_timestamp((r.payload->'window'->>'at')::bigint)
+                      >=clock_timestamp()-interval '10 seconds',false) AS fresh,
+               to_timestamp((r.payload->'window'->>'at')::bigint) AS observed_at,
+               (r.payload->'readiness'->>'available')::bigint AS available,
+               (r.payload->'readiness'->>'desired')::bigint AS desired,
+               d.last_fault AS last_failure,q.incident_id AS incident,q.reason
+             FROM deployment_duties d
+             JOIN responsibilities duty ON duty.id=d.responsibility_id
+             JOIN intake_sources s ON s.id=d.source_id AND s.org_id=d.org_id
+             LEFT JOIN active_deployment_duties a ON a.source_id=d.source_id
+             LEFT JOIN intake_records r ON r.source_id=d.source_id AND r.key=d.target->>'uid'
+             LEFT JOIN LATERAL (
+                 SELECT incident_id,reason FROM deployment_investigations
+                 WHERE source_id=d.source_id ORDER BY admitted_at DESC,incident_id DESC LIMIT 1
+             ) q ON true
+             WHERE d.org_id=$1 AND d.connection_id=$2 AND d.released_at IS NULL
+               AND d.target->>'namespace'=$3 AND d.target->>'name'=$4 LIMIT 2")
+             .bind(org).bind(connection).bind(namespace).bind(name).fetch_all(&self.pool).await?;
+        if rows.len() > 1 {
+            return Err(StoreError::Conflict(
+                "multiple registered Deployment UIDs; review incident history".into(),
+            ));
+        }
+        Ok(rows.into_iter().next())
+    }
+}

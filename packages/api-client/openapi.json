@@ -7021,6 +7021,88 @@
         }
       }
     },
+    "/api/v1/incidents/deployments": {
+      "get": {
+        "tags": [
+          "incidents"
+        ],
+        "summary": "Review durable evidence only. No cluster call, execution or new registration.",
+        "operationId": "deployment_assessment",
+        "parameters": [
+          {
+            "name": "connection",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentAssessment"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "description": "No registered observer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Multiple registered UIDs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/incidents/deployments/{source}": {
       "get": {
         "tags": [
@@ -20359,6 +20441,71 @@
           }
         }
       },
+      "DeploymentAssessment": {
+        "type": "object",
+        "description": "Only registered, non-retired identities on the requested connection.\nMultiple UIDs can share a name during replacement. Never guess which is live.",
+        "required": [
+          "source",
+          "uid",
+          "active",
+          "fresh"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "available": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "desired": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "fresh": {
+            "type": "boolean"
+          },
+          "incident": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "lastFailure": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "uid": {
+            "type": "string"
+          }
+        }
+      },
       "DiagnosisReceipt": {
         "type": "object",
         "required": [
@@ -20374,6 +20521,7 @@
           "recipientId",
           "acceptedAt",
           "digest",
+          "provenanceVerified",
           "evidence",
           "report"
         ],
@@ -20381,6 +20529,16 @@
           "acceptedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "assessment": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReceiptAssessment"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "attemptId": {
             "type": "string",
@@ -20395,6 +20553,9 @@
           },
           "evidence": {},
           "observation": {},
+          "provenanceVerified": {
+            "type": "boolean"
+          },
           "receiptId": {
             "type": "string",
             "format": "uuid"
@@ -26371,6 +26532,28 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ReceiptAssessment": {
+        "type": "object",
+        "required": [
+          "evaluator",
+          "partial",
+          "missing"
+        ],
+        "properties": {
+          "evaluator": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "partial": {
+            "type": "boolean"
           }
         }
       },

@@ -4,7 +4,7 @@ use crate::{intake::IntakeWorker, Store, StoreError, StoreResult};
 use orbit_contracts::operations::investigation::{Attempt, Claim, Delivery, RESOURCES};
 use orbit_domain::canonical_checksum;
 use serde_json::{json, Value};
-use sqlx::{types::Json, Postgres, Transaction};
+use sqlx::{types::Json, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
@@ -106,8 +106,8 @@ impl Store {
         let stale = || StoreError::Conflict("inactive or superseded diagnosis".into());
         let row = current(&mut tx, w, source, delivery.generation).await?;
         let digest = canonical_checksum(&(delivery.attempt, &delivery.evidence, &delivery.report));
-        let prior: Option<Uuid> = sqlx::query_scalar(
-            "SELECT b.receipt_id FROM deployment_inbox b
+        let prior: Option<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT b.receipt_id,b.incident_id FROM deployment_inbox b
         JOIN deployment_attempts a USING(incident_id) JOIN incidents i ON i.id=b.incident_id
         JOIN deployment_reports r ON r.attempt_id=a.id WHERE a.id=$1 AND a.worker_token_id=$2
         AND i.org_id=$3 AND i.source_id=$4 AND b.digest=$5 AND a.generation=$6",
@@ -120,7 +120,9 @@ impl Store {
         .bind(delivery.generation as i64)
         .fetch_optional(&mut *tx)
         .await?;
-        if let Some(id) = prior {
+        if let Some((id, incident)) = prior {
+            // A retry is also a read. Never confirm damaged stored content.
+            load_receipt(&mut tx, w.org_id, incident, false).await?;
             return Ok(id);
         }
         let row = row.ok_or_else(stale)?;
@@ -150,25 +152,85 @@ impl Store {
         .execute(&mut *tx).await?;
         let receipt=sqlx::query_scalar("INSERT INTO deployment_inbox(incident_id,recipient_id,digest) VALUES($1,$2,$3) RETURNING receipt_id")
         .bind(run.incident).bind(row.owner_id).bind(digest).fetch_one(&mut *tx).await?;
+        load_receipt(&mut tx, w.org_id, run.incident, true).await?;
         tx.commit().await?;
         Ok(receipt)
     }
 
     pub async fn diagnosis_receipt(&self, org: Uuid, id: Uuid) -> StoreResult<Value> {
-        use orbit_contracts::{artifact::Report, operations::investigation::Evidence};
-        let (mut value,Json(evidence),Json(report),attempt):(Value,Json<Evidence>,Json<Report>,Uuid)=sqlx::query_as(
+        let mut conn = self.pool.acquire().await?;
+        load_receipt(&mut conn, org, id, false).await
+    }
+}
+
+// Read the content and its authority in one snapshot. The binding is an
+// integrity check, not an attestation of the declared worker build.
+async fn load_receipt(
+    conn: &mut PgConnection,
+    org: Uuid,
+    id: Uuid,
+    seal: bool,
+) -> StoreResult<Value> {
+    use orbit_contracts::{artifact::Report, operations::investigation::Evidence};
+    #[derive(sqlx::FromRow)]
+    struct Receipt {
+        metadata: Value,
+        evidence: Json<Evidence>,
+        report: Json<Report>,
+        attempt: Uuid,
+        provenance_digest: Option<String>,
+        authority: Value,
+        accepted_at: chrono::DateTime<chrono::Utc>,
+    }
+    let Receipt {mut metadata, evidence:Json(evidence), report:Json(report),attempt,provenance_digest,authority,accepted_at} = sqlx::query_as(
       "SELECT jsonb_build_object('runId',i.id,'attemptId',a.id,'source',i.source_id,'targetUid',i.key,
         'collector','readiness.v1','worker',a.worker_id,'declaredBuild',a.build,'observation',a.observation,
-        'receiptId',b.receipt_id,'recipientId',b.recipient_id,'acceptedAt',b.accepted_at,'digest',b.digest),
-        r.evidence,r.report,a.id FROM incidents i JOIN deployment_reports r ON r.incident_id=i.id
-        JOIN deployment_attempts a ON a.id=r.attempt_id JOIN deployment_inbox b ON b.incident_id=i.id
-        WHERE i.org_id=$1 AND i.id=$2").bind(org).bind(id).fetch_optional(&self.pool).await?
+        'receiptId',b.receipt_id,'recipientId',b.recipient_id,'digest',b.digest) AS metadata,b.accepted_at,
+        r.evidence,r.report,a.id AS attempt,b.provenance_digest,
+        jsonb_build_array(i.org_id,i.occurrence,d.responsibility_id,d.version,d.connection_id,
+            d.target,v.digest,a.generation,a.worker_token_id,extract(epoch from b.accepted_at)) AS authority
+        FROM incidents i JOIN deployment_reports r ON r.incident_id=i.id
+        JOIN deployment_attempts a ON a.id=r.attempt_id AND a.incident_id=i.id
+        JOIN deployment_duties d ON d.source_id=i.source_id AND d.org_id=i.org_id
+        JOIN responsibility_versions v ON v.responsibility_id=d.responsibility_id
+            AND v.version=d.version AND v.org_id=d.org_id
+        JOIN deployment_inbox b ON b.incident_id=i.id
+        WHERE i.org_id=$1 AND i.id=$2
+          AND b.accepted_at + (v.spec->'retention'->>'historyDays')::int * interval '24 hours' > clock_timestamp()").bind(org).bind(id).fetch_optional(&mut *conn).await?
         .ok_or_else(||StoreError::NotFound("no confirmed report".into()))?;
-        if value["digest"] != canonical_checksum(&(attempt, &evidence, &report)) {
-            return Err(StoreError::Conflict("receipt mismatch".into()));
-        }
-        value["evidence"] = json!(evidence);
-        value["report"] = json!(report);
-        Ok(value)
+    if metadata["digest"] != canonical_checksum(&(attempt, &evidence, &report)) {
+        return Err(StoreError::Conflict("receipt mismatch".into()));
     }
+    // PostgreSQL renders timestamps in the session time zone. The authority
+    // tuple uses epoch seconds so an operator changing zones cannot break replay.
+    let binding = canonical_checksum(&("deployment.inbox.v1", &metadata, authority));
+    metadata["acceptedAt"] = json!(accepted_at);
+    if seal {
+        let changed = sqlx::query("UPDATE deployment_inbox SET provenance_digest=$2 WHERE incident_id=$1 AND provenance_digest IS NULL")
+            .bind(id).bind(&binding).execute(conn).await?;
+        if changed.rows_affected() != 1 {
+            return Err(StoreError::Conflict("receipt already sealed".into()));
+        }
+    } else if provenance_digest.as_ref().is_some_and(|d| d != &binding) {
+        return Err(StoreError::Conflict("receipt provenance mismatch".into()));
+    }
+    metadata["provenanceVerified"] = json!(seal || provenance_digest.is_some());
+    if seal || provenance_digest.is_some() {
+        let run: Attempt = serde_json::from_value(metadata["observation"].clone())
+            .map_err(|_| StoreError::Conflict("invalid stored observation".into()))?;
+        if run.incident != id || run.attempt != attempt {
+            return Err(StoreError::Conflict("observation identity mismatch".into()));
+        }
+        let missing = evidence
+            .replay_v1(&run, &report)
+            .ok_or_else(|| StoreError::Conflict("report replay failed".into()))?;
+        metadata["assessment"] = json!({
+            "evaluator":"readiness.v1",
+            "partial": !missing.is_empty(),
+            "missing":missing,
+        });
+    }
+    metadata["evidence"] = json!(evidence);
+    metadata["report"] = json!(report);
+    Ok(metadata)
 }

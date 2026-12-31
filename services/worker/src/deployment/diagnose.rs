@@ -121,14 +121,22 @@ pub(super) async fn run(
     };
     // A lost response is unknown. Re-submit only the exact same attempt and
     // content. The receiver either returns the original receipt or refuses.
-    for _ in 0..2 {
-        if let Ok(Ok(_)) = tokio::time::timeout(
+    for index in 0..2 {
+        match tokio::time::timeout(
             Duration::from_secs(4),
             client.post_json::<_, Uuid>(&format!("{base}/deliver"), &delivery),
         )
         .await
         {
-            return Ok(());
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(err)) if !crate::retry::is_transient(&err) => {
+                if index == 0 {
+                    anyhow::bail!("delivery refused")
+                }
+                // Refusing a retry cannot disprove acceptance of the first POST.
+                break;
+            }
+            _ => {}
         }
     }
     anyhow::bail!("delivery unknown")
@@ -163,3 +171,6 @@ fn desired_image_is_bound_to_the_observed_rollout() {
     deployment["metadata"]["uid"] = json!("replacement");
     assert_eq!(desired_image(&deployment, &target, 2, "web"), None);
 }
+
+#[cfg(test)]
+mod transport;

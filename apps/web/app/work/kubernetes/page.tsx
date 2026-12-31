@@ -1,5 +1,9 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { api } from "@/lib/api";
+import { formatDateTime } from "@/lib/utils";
 import Link from "next/link";
 import { useState } from "react";
 import { canReviewIncidents } from "@/lib/access";
@@ -10,8 +14,8 @@ import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { Select } from "@/components/ui/select";
 import { docRoute } from "@/lib/docs";
-import { deploymentName, namespaceCheck } from "@/lib/namespace-check";
-import { useConnections, useMe } from "@/lib/queries";
+import { deploymentName, namespaceCheck, observationLabel } from "@/lib/namespace-check";
+import { useConnections, useMe, unwrap } from "@/lib/queries";
 
 export default function NamespaceCheckPage() {
   const query = useConnections();
@@ -68,9 +72,55 @@ export default function NamespaceCheckPage() {
                 </p>
               </Callout> : null}
             </div>
+            {scoped && deploymentName(name) && canReviewIncidents(me?.permissions, me?.user.role) && (
+              <StoredObservation key={JSON.stringify([connection.id, namespace, name])}
+                connection={connection.id} namespace={namespace} name={name} />
+            )}
             <Link className="inline-flex text-sm underline" href={`/connections/${connection.id}`}>Inspect connection</Link>
           </>}
         </div>}
     </div>
+  );
+}
+
+function StoredObservation(target: { connection: string; namespace: string; name: string }) {
+  const [open, setOpen] = useState(false);
+  const query = useQuery({
+    queryKey: ["incidents", "deployment", target],
+    enabled: open,
+    retry: false,
+    gcTime: 0,
+    refetchInterval: open ? 5000 : false,
+    queryFn: async ({ signal }) => {
+      const result = await api.GET("/api/v1/incidents/deployments", { params: { query: target }, signal });
+      if (result.response.status === 404) return "unregistered" as const;
+      if (result.response.status === 409) return "ambiguous" as const;
+      return unwrap(result);
+    },
+  });
+  const sample = query.data;
+  return (
+    <section className="space-y-3 border-t pt-4 text-sm">
+      <h2 className="font-medium">Recorded readiness</h2>
+      <p>Read stored evidence for this connection and target. This does not start a worker or call a model.</p>
+      <Button variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "Stop reviewing" : "Check stored observations"}
+      </Button>
+      {open && (query.isError ? <LoadError title="Could not read observations" query={query} /> :
+        !sample ? <p role="status">Looking up the observer…</p> :
+        sample === "unregistered" ? <p role="status">No observer is registered for this target. Readiness is unknown.</p> :
+        sample === "ambiguous" ? <p role="status">Multiple Deployment identities match. Check the UID in incident history.</p> :
+        <div className="space-y-2 break-words">
+          <p role="status" className="font-medium">{observationLabel(sample)}</p>
+          <p className="break-all">Deployment UID {sample.uid}</p>
+          {sample.observedAt && <p>Last sample {formatDateTime(sample.observedAt)} · {sample.available ?? "?"} of {sample.desired ?? "?"} available</p>}
+          {sample.lastFailure && <p>Last recorded read failure · {sample.lastFailure}</p>}
+          {sample.incident ? <>
+            {sample.reason === "cooldown" && <p>Investigation suppressed during cooldown.</p>}
+            {sample.reason === "budget_exhausted" && <p>Investigation budget exhausted.</p>}
+            <Link className="inline-block underline" href={`/work/kubernetes/incidents/${sample.incident}`}>Review latest incident and delivery</Link>
+          </> : <p>No recorded incident for this observer.</p>}
+        </div>)}
+    </section>
   );
 }
