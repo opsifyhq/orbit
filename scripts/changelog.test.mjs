@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -27,14 +27,15 @@ Intro.
 - First release.
 `;
 
-function fragmentDir(files) {
+function fragmentDir(t, files) {
   const dir = mkdtempSync(path.join(tmpdir(), 'changelog-d-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
   return dir;
 }
 
-test('valid fragments are read in natural name order', () => {
-  const dir = fragmentDir({
+test('valid fragments are read in natural name order', (t) => {
+  const dir = fragmentDir(t, {
     'README.md': '# not a fragment\n',
     '457.fixed.md': '- Fix 457.\n',
     '45.fixed.md': '- Fix 45,\n  continued.\n',

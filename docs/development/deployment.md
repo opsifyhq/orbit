@@ -74,11 +74,21 @@ if you add `--set auth.acknowledgeInsecureDev=true`.
 
 `scripts/deploy.sh` wraps `helm upgrade --install` for a test cluster you name. It has no
 default cluster, registry or host, and stops before contacting the cluster when a required
-variable is missing.
+variable is missing. Use an existing namespace. The helper does not create one or
+read nodes. The chart still needs the permissions of your selected profile.
+
+Run the same command with `--dry-run` or `--dry-run=client` for a local
+`helm template` check. This skips cluster lookups, including saved worker tokens,
+and discards the rendered manifests because they may contain credentials. Supply
+synthetic tokens when previewing fixed workers. Omit install-only flags such as
+`--wait` for this check. For a server preview use Helm directly with
+`--dry-run=server --hide-secret`. The helper rejects target flags such as
+`--kube-context` and `-n` so token lookup and deployment always use the same target.
 
 | Variable | Required | What it does |
 |---|---|---|
 | `KUBE_CONTEXT` | always | The cluster to deploy to |
+| `NAMESPACE` | no | Existing namespace, default `orbit` |
 | `VALUES` | no | A values file. Without one (or with the chart's `values.yaml`, which `make deploy` passes) the script adds the local overrides below |
 | `REGISTRY`, `INGRESS_HOST` | without your own `VALUES` | With your own values file they are optional and replace its `imageRegistry` and ingress host |
 | `TAG` | no | Defaults to the chart's `appVersion`. Applied to every workload, including `piWorker` and the launcher's tools image |
@@ -110,8 +120,10 @@ KUBE_CONTEXT=your-cluster NAMESPACE=orbit REGISTRY=registry.example.com:5000 \
 
 For production use the explicit Helm commands above.
 
-With any install path, once the API is up it seeds one mock worker setup. Start it with **Launch** on its card under
-**Settings → Workers**. Tokens are only needed for a fixed worker Deployment
+The development defaults seed a mock worker profile (`platform.seedWorkerProfile=true`).
+With the launcher enabled, start that profile from **Settings → Workers → Launch**.
+If seeding is off, create a profile with an approved worker image first. If
+`launcher.enabled=false`, use a fixed or external worker instead. Tokens are only needed for a fixed worker Deployment
 (`worker.enabled=true` + `worker.token`) or a custom/external worker
 (`POST /api/v1/worker-tokens`).
 

@@ -8,14 +8,14 @@
 //        store (it never pulls), packages the chart and writes the manifest, an SBOM,
 //        provenance and SHA256SUMS.
 //   node scripts/offline-bundle.mjs verify DIR [--platform linux/amd64] [--expect SHA256]
-//        [--registry HOST/PATH --values FILE ... [--namespace-only]]
+//        [--registry HOST/PATH --values FILE ... [--namespace-only] [--kube-version VERSION]]
 //        Either side, no network. Fails on a missing, extra or changed file, an image
 //        whose content does not match its recorded digest or platform, a mutable tag, a
 //        missing image, and (with --values) a rendered workload that would pull an image
 //        from anywhere but the site registry or without the bundle's digest. Everything
 //        it compares is inside the bundle; --expect, the SHA-256 of SHA256SUMS that
 //        export printed and that travelled separately, is what ties it to its origin.
-//   node scripts/offline-bundle.mjs import DIR --registry HOST/PATH [--expect SHA256]
+//   node scripts/offline-bundle.mjs import DIR --registry HOST/PATH [--expect SHA256] [--platform linux/amd64]
 //        [--values-out FILE] [--dry-run]
 //        Disconnected side. Verifies, then loads, tags and pushes each image to the site
 //        registry and fails when the registry stores it under another digest. Writes the
@@ -25,6 +25,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 import { BOM_PATH, imageName, renderedImages, resolvePointer } from './offline-bom.mjs';
 
@@ -282,20 +283,37 @@ export function archiveProblems(archive, image) {
 
 // ---------------------------------------------------------------- commands
 
-function options(argv) {
-  const result = { _: [], image: [], values: [] };
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (!arg.startsWith('--')) result._.push(arg);
-    else if (arg === '--namespace-only') result.namespaceOnly = true;
-    else if (arg === '--dry-run') result.dryRun = true;
-    else {
-      const key = arg.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-      const value = argv[++i];
-      if (value === undefined) throw new Error(`${arg} needs a value`);
-      if (Array.isArray(result[key])) result[key].push(value);
-      else result[key] = value;
-    }
+// A missing value must never consume --dry-run or --expect. Parse and validate
+// the whole command before touching a bundle, Docker or an output file.
+function options(command, args) {
+  const string = { type: 'string' };
+  const list = { type: 'string', multiple: true, default: [] };
+  const flag = { type: 'boolean' };
+  const commands = {
+    export: { out: string, tag: string, 'source-registry': string, image: list, only: string },
+    verify: { registry: string, expect: string, values: list, 'namespace-only': flag, 'kube-version': string },
+    import: { registry: string, expect: string, 'values-out': string, 'dry-run': flag },
+  };
+  if (!Object.hasOwn(commands, command)) throw new Error('use export, verify or import (see the header of this script)');
+  const spec = { platform: string, ...commands[command] };
+  const { values, positionals, tokens } = parseArgs({ args, options: spec, allowPositionals: true, tokens: true });
+  const seen = new Set();
+  for (const token of tokens) {
+    if (token.kind !== 'option') continue;
+    if (seen.has(token.name) && !spec[token.name].multiple) throw new Error(`duplicate --${token.name}`);
+    if (token.value?.trim() === '') throw new Error(`--${token.name} needs a non-empty value`);
+    if (token.value?.trim().startsWith('--')) throw new Error(`--${token.name} needs a value, not another option`);
+    seen.add(token.name);
+  }
+  if (command === 'export') {
+    if (positionals.length) throw new Error('export takes --out DIR');
+  } else if (positionals.length !== 1 || !positionals[0].trim() || positionals[0].trim().startsWith('--')) {
+    throw new Error(`${command} needs exactly one bundle directory`);
+  }
+  if (values.expect && !/^[a-f0-9]{64}$/i.test(values.expect)) throw new Error('--expect needs a SHA-256 checksum');
+  const result = { directory: positionals[0] };
+  for (const [name, value] of Object.entries(values)) {
+    result[name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = value;
   }
   return result;
 }
@@ -414,6 +432,8 @@ export function sbom(bom, manifest) {
 }
 
 export async function verifyBundle(dir, opts) {
+  if (opts.namespaceOnly && !opts.values.length) return ['--namespace-only requires --values'];
+  if (opts.values.length && !opts.registry) return ['--values needs --registry, the site registry the values point at'];
   const problems = [];
   const platform = opts.platform ?? 'linux/amd64';
   if (!existsSync(path.join(dir, SUMS))) return [`${SUMS} is missing`];
@@ -435,17 +455,13 @@ export async function verifyBundle(dir, opts) {
     if (!image.archive || !existsSync(archive)) problems.push(`${image.name}: archive ${image.archive} is missing`);
     else problems.push(...archiveProblems(archive, image));
   }
-  if (opts.namespaceOnly && !opts.values.length) problems.push('--namespace-only requires --values');
   if (opts.values.length) {
-    if (!opts.registry) problems.push('--values needs --registry, the site registry the values point at');
-    else {
-      const args = ['template', 'orbit', path.join(dir, manifest.chart.archive), '-n', 'orbit', '--kube-version', opts.kubeVersion ?? '1.31.0'];
-      for (const file of opts.values) args.push('-f', file);
-      try {
-        problems.push(...renderedProblems(run('helm', args), manifest, opts.registry.replace(/\/$/, ''), opts.namespaceOnly));
-      } catch (error) {
-        problems.push(`the chart does not render with these values: ${String(error.stderr || error.message).trim()}`);
-      }
+    const args = ['template', 'orbit', path.join(dir, manifest.chart.archive), '-n', 'orbit', '--kube-version', opts.kubeVersion ?? '1.31.0'];
+    for (const file of opts.values) args.push('-f', file);
+    try {
+      problems.push(...renderedProblems(run('helm', args), manifest, opts.registry.replace(/\/$/, ''), opts.namespaceOnly));
+    } catch (error) {
+      problems.push(`the chart does not render with these values: ${String(error.stderr || error.message).trim()}`);
     }
   }
   return problems;
@@ -490,19 +506,14 @@ async function importBundle(dir, opts) {
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
-  const opts = options(rest);
+  const opts = options(command, rest);
   let problems = [];
   if (command === 'export') await exportBundle(opts);
   else if (command === 'verify') {
-    if (!opts._[0]) throw new Error('verify needs the bundle directory');
-    problems = await verifyBundle(path.resolve(opts._[0]), opts);
-    if (!problems.length) console.log(`Bundle OK: ${opts._[0]}`);
-  } else if (command === 'import') {
-    if (!opts._[0]) throw new Error('import needs the bundle directory');
-    problems = await importBundle(path.resolve(opts._[0]), opts);
+    problems = await verifyBundle(path.resolve(opts.directory), opts);
+    if (!problems.length) console.log(`Bundle OK: ${opts.directory}`);
   } else {
-    console.error('use export, verify or import (see the header of this script)');
-    process.exit(2);
+    problems = await importBundle(path.resolve(opts.directory), opts);
   }
   if (problems.length) {
     for (const problem of problems) console.error(`offline-bundle: ${problem}`);

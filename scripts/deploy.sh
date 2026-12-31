@@ -10,7 +10,8 @@
 #       Deploy the values file as written; no development overrides. REGISTRY and
 #       INGRESS_HOST are optional here and override the file's registry and host.
 #       Passing the chart's values.yaml explicitly still selects the dev profile.
-#   Extra arguments go to helm, e.g. `./scripts/deploy.sh --set mcp.enabled=true`.
+#   --dry-run or --dry-run=client checks a local render without reading cluster Secrets.
+#   Other arguments go to helm, e.g. `./scripts/deploy.sh --set mcp.enabled=true`.
 #
 # INGRESS_SCHEME (http or https, default http) is the scheme of the platform.corsOrigins and
 # platform.publicBaseUrl derived from INGRESS_HOST; use https behind a TLS ingress.
@@ -66,16 +67,24 @@ TOKEN_VALUES=""
 cleanup() { if [[ -n "${TOKEN_VALUES}" ]]; then rm -f "${TOKEN_VALUES}"; fi; }
 trap cleanup EXIT
 
-echo "==> Checking cluster access (${KUBE_CONTEXT})"
-if ! kubectl --context "${KUBE_CONTEXT}" get nodes >/dev/null 2>&1; then
-  echo "ERROR: cannot reach cluster '${KUBE_CONTEXT}'." >&2
-  echo "       Check VPN/LAN access, then retry. No resources were changed." >&2
-  exit 1
-fi
-
-echo "==> Applying secret prerequisites (namespace ${NAMESPACE})"
-kubectl --context "${KUBE_CONTEXT}" create namespace "${NAMESPACE}" \
-  --dry-run=client -o yaml | kubectl --context "${KUBE_CONTEXT}" apply -f -
+# Keep the release and the Secret lookup on the same target. Pull previews out
+# of the forwarded flags so a preceding option can never swallow a dry run.
+PREVIEW=0
+for arg in "$@"; do
+  shift
+  case "$arg" in
+    --dry-run|--dry-run=client) PREVIEW=1 ;;
+    --dry-run*|--debug*|--output-dir*|--post-renderer*|--validate*|--enable-dns*)
+      echo "ERROR: unsupported Helm option. Use --dry-run=client for a local render." >&2
+      exit 1 ;;
+    --namespace*|--kube*|--create-namespace*)
+      echo "ERROR: set KUBE_CONTEXT and NAMESPACE to select an existing target." >&2
+      exit 1 ;;
+    --*|-f*) set -- "$@" "$arg" ;;
+    -*) echo "ERROR: use long Helm flags. Select the namespace with NAMESPACE." >&2; exit 1 ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
 
 # Workers are launched from worker profiles through the launcher by default; the chart
 # reuses the launcher token from the release Secret itself. The tokens below only supply
@@ -88,16 +97,6 @@ read_token() {
 WORKER_TOKEN=""
 OP_TOKEN=""
 PI_TOKEN=""
-# The label alone is no proof: a copy of a Secret that Helm made keeps it.
-owner=$(kubectl --context "${KUBE_CONTEXT}" -n "${NAMESPACE}" get secret "${SECRET_NAME}" \
-  -o 'jsonpath={.metadata.labels.app\.kubernetes\.io/managed-by}/{.metadata.annotations.meta\.helm\.sh/release-name}/{.metadata.annotations.meta\.helm\.sh/release-namespace}' \
-  2>/dev/null || true)
-if [[ "${owner}" == "Helm/${RELEASE}/${NAMESPACE}" ]]; then
-  WORKER_TOKEN=$(read_token worker-token)
-  OP_TOKEN=$(read_token opencode-worker-token)
-  PI_TOKEN=$(read_token pi-worker-token)
-fi
-
 HELM_ARGS=(
   --namespace "${NAMESPACE}"
   -f "${VALUES_PATH}"
@@ -131,6 +130,23 @@ if [[ -n "${INGRESS_HOST}" ]]; then
     --set platform.corsOrigins="${INGRESS_SCHEME}://${INGRESS_HOST}"
     --set platform.publicBaseUrl="${INGRESS_SCHEME}://${INGRESS_HOST}"
   )
+fi
+
+if (( PREVIEW )); then
+  # The rendered manifests can contain credentials. Validate without printing them.
+  helm template "${RELEASE}" deploy/helm/orbit "${HELM_ARGS[@]}" "$@" >/dev/null
+  echo "Local chart render passed. No cluster checks or deployment performed."
+  exit 0
+fi
+
+# The label alone is no proof: a copy of a Secret that Helm made keeps it.
+owner=$(kubectl --context "${KUBE_CONTEXT}" -n "${NAMESPACE}" get secret "${SECRET_NAME}" \
+  -o 'jsonpath={.metadata.labels.app\.kubernetes\.io/managed-by}/{.metadata.annotations.meta\.helm\.sh/release-name}/{.metadata.annotations.meta\.helm\.sh/release-namespace}' \
+  2>/dev/null || true)
+if [[ "${owner}" == "Helm/${RELEASE}/${NAMESPACE}" ]]; then
+  WORKER_TOKEN=$(read_token worker-token)
+  OP_TOKEN=$(read_token opencode-worker-token)
+  PI_TOKEN=$(read_token pi-worker-token)
 fi
 
 # Reuse scoped tokens from an existing release Secret. Passing a token does not enable a
