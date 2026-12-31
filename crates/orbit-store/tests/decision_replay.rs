@@ -30,4 +30,17 @@ async fn replay_persisted_decisions_after_restart() {
         kinds.contains("execution") && kinds.contains("team_run"),
         "missing decision type: {kinds:?}"
     );
+
+    let (org,incident,receipt): (uuid::Uuid,uuid::Uuid,uuid::Uuid) = sqlx::query_as(
+        "SELECT i.org_id,i.id,b.receipt_id FROM deployment_inbox b JOIN incidents i ON i.id=b.incident_id")
+        .fetch_one(&pool).await.unwrap();
+    let store = orbit_store::Store::connect(&orbit_store::test_database_url().unwrap(), 2)
+        .await
+        .unwrap();
+    let replay = store.diagnosis_receipt(org, incident).await.unwrap();
+    assert_eq!(replay["receiptId"], serde_json::json!(receipt));
+    assert_eq!(replay["provenanceVerified"], true);
+    assert_eq!(replay["assessment"]["evaluator"], "readiness.v1");
+    assert_eq!(replay["assessment"]["partial"], true);
+    assert_eq!(replay["assessment"]["missing"].as_array().unwrap().len(), 6);
 }

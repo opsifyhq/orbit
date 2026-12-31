@@ -5161,6 +5161,7 @@ export interface components {
         DiagnosisReceipt: {
             /** Format: date-time */
             acceptedAt: string;
+            assessment?: components["schemas"]["ReceiptAssessment"] | null;
             /** Format: uuid */
             attemptId: string;
             collector: string;
@@ -7404,6 +7405,11 @@ export interface components {
             externalKey: string;
             payload?: unknown;
             repository?: string | null;
+        };
+        ReceiptAssessment: {
+            evaluator: string;
+            missing: string[];
+            partial: boolean;
         };
         /** @description What a person found after an attempt left work uncertain. */
         ReconcileWorkRequest: {

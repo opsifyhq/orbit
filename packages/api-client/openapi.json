@@ -20383,6 +20383,16 @@
             "type": "string",
             "format": "date-time"
           },
+          "assessment": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReceiptAssessment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "attemptId": {
             "type": "string",
             "format": "uuid"
@@ -26375,6 +26385,28 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ReceiptAssessment": {
+        "type": "object",
+        "required": [
+          "evaluator",
+          "partial",
+          "missing"
+        ],
+        "properties": {
+          "evaluator": {
+            "type": "string"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "partial": {
+            "type": "boolean"
           }
         }
       },

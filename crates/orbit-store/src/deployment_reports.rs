@@ -212,6 +212,21 @@ async fn load_receipt(
         return Err(StoreError::Conflict("receipt provenance mismatch".into()));
     }
     metadata["provenanceVerified"] = json!(seal || provenance_digest.is_some());
+    if seal || provenance_digest.is_some() {
+        let run: Attempt = serde_json::from_value(metadata["observation"].clone())
+            .map_err(|_| StoreError::Conflict("invalid stored observation".into()))?;
+        if run.incident != id || run.attempt != attempt {
+            return Err(StoreError::Conflict("observation identity mismatch".into()));
+        }
+        let missing = evidence
+            .replay_v1(&run, &report)
+            .ok_or_else(|| StoreError::Conflict("report replay failed".into()))?;
+        metadata["assessment"] = json!({
+            "evaluator":"readiness.v1",
+            "partial": !missing.is_empty(),
+            "missing":missing,
+        });
+    }
     metadata["evidence"] = json!(evidence);
     metadata["report"] = json!(report);
     Ok(metadata)

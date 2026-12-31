@@ -1085,6 +1085,11 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         StatusCode::CONFLICT
     );
     assert_eq!(receipt["provenanceVerified"], true);
+    assert_eq!(receipt["assessment"]["partial"], true);
+    assert_eq!(
+        receipt["assessment"]["missing"].as_array().unwrap().len(),
+        6
+    );
     for column in ["recipient_id", "digest"] {
         let (sql, restore) = match column {
             "recipient_id" => (

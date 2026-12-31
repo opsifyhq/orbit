@@ -44,6 +44,7 @@ fi
 "${suite[@]}" -- --exact \
     work_runs::a_report_runs_once_and_completes_only_when_its_output_was_delivered \
     work_runs::a_teams_report_runs_through_its_steps_and_completes_when_its_output_was_delivered
+"${suite[@]}" -- --exact responsibilities::a_bound_deployment_opens_one_investigation_across_takeover | grep -F '1 passed'
 fingerprint="SELECT string_agg(row_to_json(d)::text, ',' ORDER BY work_id, attempt_seq) FROM work_decisions d"
 before="$(sql "$fingerprint" | openssl dgst -sha256)"
 [[ "$(sql 'SELECT count(*) FROM work_decisions')" -ge 2 ]]

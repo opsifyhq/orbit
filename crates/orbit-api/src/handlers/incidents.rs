@@ -161,7 +161,16 @@ pub async fn deployment_progress(
 
 #[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct ReceiptAssessment {
+    pub evaluator: String,
+    pub partial: bool,
+    pub missing: Vec<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct DiagnosisReceipt {
+    pub assessment: Option<ReceiptAssessment>,
     pub run_id: Uuid,
     pub attempt_id: Uuid,
     pub source: Uuid,
