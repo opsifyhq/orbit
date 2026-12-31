@@ -90,7 +90,9 @@ certificate, credentials and database are removed on exit.
 The simulated endpoint expires the first watch cursor and serves a degraded
 Deployment. It requires different tokens for name-scoped observation and
 diagnostic reads and counts unexpected requests. Expect one gap, one incident,
-one attempt and one acknowledged partial report. Empty pod and event lists
+one attempt and one acknowledged partial report. The API fixture refuses
+event bus operations and drops the first successful delivery body. Two
+successful submissions must share one durable receipt. Empty pod and event lists
 cannot establish the cause. The process uses the fixed collector with synthetic
 build identifiers. This drill does not qualify a live cluster, identity, image,
 agent harness or recovery action.

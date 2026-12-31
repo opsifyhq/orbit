@@ -1407,7 +1407,31 @@ async fn observer_delivers_one_partial_report_without_manual_dispatch() {
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = app.router.clone();
+    // A missed bus event must not strand work. Lose the first response
+    // body only after the actual receiver has committed its receipt.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    app.bus_healthy.store(false, Ordering::SeqCst);
+    let deliveries = Arc::new(AtomicUsize::new(0));
+    let count = deliveries.clone();
+    let router = app.router.clone().layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let count = count.clone();
+            async move {
+                let delivery = request.uri().path().ends_with("/deliver");
+                let mut response = next.run(request).await;
+                if delivery
+                    && response.status().is_success()
+                    && count.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    response
+                        .headers_mut()
+                        .remove(axum::http::header::CONTENT_LENGTH);
+                    *response.body_mut() = axum::body::Body::empty();
+                }
+                response
+            }
+        },
+    ));
     let api = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -1470,4 +1494,5 @@ async fn observer_delivers_one_partial_report_without_manual_dispatch() {
     assert_eq!(history["history"].as_array().unwrap().len(), 1);
     assert_eq!(history["history"][0]["attempts"], 1);
     assert_eq!(history["gaps"], 1);
+    assert_eq!(deliveries.load(Ordering::SeqCst), 2);
 }
