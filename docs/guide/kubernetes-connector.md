@@ -266,7 +266,18 @@ value in angle brackets.
 
 **How it decides**
 
-- The observer reads every five seconds. More than ten seconds between two readings is a gap,
+- The default observer uses a named GET every five seconds. To opt in to
+  earlier notification, add `"watch": true` to the settings file and allow
+  `list` and `watch` on Deployments with `resourceNames` restricted to that name.
+  Both requests use a `metadata.name` field selector. Do not grant a namespace-wide
+  list to work around a denial. Each cycle waits two seconds, watches for up
+  to three seconds, then samples a fresh list even when the watch is quiet.
+  The reader uses the collection version and rejects a replacement UID.
+  An expired version records a gap and restarts the window with a new list.
+  A new worker lists from scratch and uses the durable readiness window.
+  This option covers the named Deployment only. Pod and warning correlation
+  still uses bounded snapshots during diagnosis.
+- More than ten seconds between two readings is a gap,
   and the count of unready seconds starts again.
 - After 30 unready seconds ORBIT opens one incident and stores one investigation request with
   it.

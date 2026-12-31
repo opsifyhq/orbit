@@ -10,7 +10,15 @@ struct Checkpoint {
     window: Window,
 }
 
+/// Volatile optimization only. The durable checkpoint still holds the
+/// readiness window. After takeover, get a fresh list before watching.
+#[derive(Default)]
+pub struct DeploymentWatch {
+    cursor: Option<(String, String)>,
+}
+
 pub struct DeploymentReader {
+    watch: Option<DeploymentWatch>,
     reader: NamespaceReader,
     name: String,
     uid: String,
@@ -19,6 +27,61 @@ pub struct DeploymentReader {
 }
 
 impl DeploymentReader {
+    pub fn set_watch(&mut self, watch: DeploymentWatch) {
+        self.watch = Some(watch);
+    }
+
+    pub fn take_watch(&mut self) -> Option<DeploymentWatch> {
+        self.watch.take()
+    }
+
+    // Treat events as wakeups only. Sample the current state even after a
+    // quiet watch so unchanged readiness can meet its duration threshold.
+    pub(crate) async fn wait_for_change(&self, version: &str) -> Result<bool, ReadError> {
+        let response = self
+            .reader
+            .client
+            .get(
+                &self.reader.path(),
+                &[
+                    ("fieldSelector", format!("metadata.name={}", self.name)),
+                    ("watch", "true".into()),
+                    ("timeoutSeconds", "3".into()),
+                    ("resourceVersion", version.to_owned()),
+                ],
+            )
+            .await
+            .map_err(|_| ReadError("source unavailable".into()))?;
+        match response.status().as_u16() {
+            410 => return Ok(false),
+            401 | 403 => return Err(ReadError("source access denied".into())),
+            200 => {}
+            _ => return Err(ReadError("source unavailable".into())),
+        }
+        let Some(event) = bounded(response, true).await? else {
+            return Ok(true);
+        };
+        let obj = &event["object"];
+        match event["type"].as_str() {
+            Some("ERROR") if obj["code"] == 410 => return Ok(false),
+            Some("ADDED" | "MODIFIED" | "DELETED") => {}
+            _ => return Err(ReadError("invalid watch event".into())),
+        }
+        if event["type"] == "DELETED"
+            || obj["kind"] != "Deployment"
+            || obj["apiVersion"] != "apps/v1"
+            || obj["metadata"]["namespace"] != self.reader.namespace
+            || obj["metadata"]["name"] != self.name
+            || obj["metadata"]["uid"] != self.uid
+            || !obj["metadata"]["deletionTimestamp"].is_null()
+        {
+            return Err(ReadError(
+                "Deployment identity changed or terminating".into(),
+            ));
+        }
+        Ok(true)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_clock(&mut self, clock: fn() -> i64) {
         self.now = clock;
@@ -42,6 +105,7 @@ impl DeploymentReader {
             NamespaceReader::new(client, connection, namespace, Resource::Deployments, "")?;
         let scope = orbit_domain::canonical_checksum(&("deployment.v1", &reader.scope, name, uid));
         Ok(Self {
+            watch: None,
             reader,
             name: name.into(),
             uid: uid.into(),
@@ -69,10 +133,31 @@ impl SourceReader for DeploymentReader {
         if prior.as_ref().is_some_and(|p| p.scope != self.scope) {
             return Err(ReadError("Deployment scope changed".into()));
         }
+        // Keep the collection version even when the item last changed long
+        // before compaction. Watching from the item version would loop on 410.
+        let list = self.watch.is_some();
+        if let Some((scope, version)) = self.watch.as_mut().and_then(|w| w.cursor.take()) {
+            if prior.is_some() && scope == self.scope && !self.wait_for_change(&version).await? {
+                return Ok(Read::Gone {
+                    reason: "resource version expired".into(),
+                });
+            }
+        }
+        let (path, query) = if list {
+            (
+                self.reader.path(),
+                vec![
+                    ("fieldSelector", format!("metadata.name={}", self.name)),
+                    ("limit", "2".into()),
+                ],
+            )
+        } else {
+            (format!("{}/{}", self.reader.path(), self.name), vec![])
+        };
         let response = self
             .reader
             .client
-            .get(&format!("{}/{}", self.reader.path(), self.name), &[])
+            .get(&path, &query)
             .await
             .map_err(|_| ReadError("source unavailable".into()))?;
         match response.status().as_u16() {
@@ -85,7 +170,23 @@ impl SourceReader for DeploymentReader {
         let obj = bounded(response, false)
             .await?
             .ok_or_else(|| ReadError("empty response".into()))?;
-        if obj["apiVersion"] != "apps/v1"
+        let version = text(&obj["metadata"], "resourceVersion")?.to_owned();
+        let obj = if list {
+            if obj["kind"] != "DeploymentList"
+                || obj["apiVersion"] != "apps/v1"
+                || !matches!(obj["metadata"]["continue"].as_str(), None | Some(""))
+            {
+                return Err(ReadError("incomplete Deployment list".into()));
+            }
+            match obj["items"].as_array().map(Vec::as_slice) {
+                Some([one]) => one,
+                Some([]) => return Err(ReadError("Deployment missing".into())),
+                _ => return Err(ReadError("unexpected Deployment list".into())),
+            }
+        } else {
+            &obj
+        };
+        if !(list && obj.get("apiVersion").is_none()) && obj["apiVersion"] != "apps/v1"
             || obj["metadata"]["name"] != self.name
             || obj["metadata"]["uid"] != self.uid
             || !obj["metadata"]["deletionTimestamp"].is_null()
@@ -96,7 +197,7 @@ impl SourceReader for DeploymentReader {
         }
         let Record::State {
             key, mut payload, ..
-        } = self.reader.project(&obj, true, false)?
+        } = self.reader.project(obj, true, list)?
         else {
             return Err(ReadError("expected Deployment".into()));
         };
@@ -107,9 +208,12 @@ impl SourceReader for DeploymentReader {
                 reason: "readiness samples interrupted".into(),
             });
         }
-        let window = readiness(&obj)
+        let window = readiness(obj)
             .and_then(|counts| Window::sample(previous, counts, at))
             .ok_or_else(|| ReadError("readiness unknown".into()))?;
+        if let Some(watch) = &mut self.watch {
+            watch.cursor = Some((self.scope.clone(), version));
+        }
         let attention = window.sustained();
         // Keep each sample fresh for independent resolution checks,
         // even when the object itself has not changed.

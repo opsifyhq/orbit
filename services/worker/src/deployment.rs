@@ -14,6 +14,8 @@ use uuid::Uuid;
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Settings {
+    #[serde(default)]
+    watch: bool,
     source: Uuid,
     target: Target,
     token_file: String,
@@ -81,6 +83,9 @@ async fn check(
 async fn observe(client: &WorkerClient, api: &WorkerIntake, lease: &Lease, s: &Settings) {
     let target = &s.target;
     let mut tasks = tokio::task::JoinSet::new();
+    let mut watch = s
+        .watch
+        .then(orbit_kubernetes::observation::DeploymentWatch::default);
     let mut caught_up = false;
     let mut reader_missing = false;
     loop {
@@ -99,6 +104,9 @@ async fn observe(client: &WorkerClient, api: &WorkerIntake, lease: &Lease, s: &S
         ) else {
             return;
         };
+        if let Some(cursor) = watch.take() {
+            reader.set_watch(cursor);
+        }
         match turn(&mut reader, api, lease, 1).await {
             Ok(Turn::Admitted(_) | Turn::Repeated) => caught_up = true,
             Err(TurnError::Read(reason)) => {
@@ -115,6 +123,8 @@ async fn observe(client: &WorkerClient, api: &WorkerIntake, lease: &Lease, s: &S
             }
             _ => return,
         }
+        watch = reader.take_watch();
+        let interval = Duration::from_secs(if s.watch { 2 } else { 5 });
         if let Some(build) = &s.diagnosis {
             if let Some(result) = tasks.try_join_next() {
                 if !matches!(result, Ok(Ok(()))) {
@@ -131,7 +141,7 @@ async fn observe(client: &WorkerClient, api: &WorkerIntake, lease: &Lease, s: &S
                         );
                         reader_missing = true;
                     }
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    tokio::time::sleep(interval).await;
                     continue;
                 };
                 reader_missing = false;
@@ -147,7 +157,7 @@ async fn observe(client: &WorkerClient, api: &WorkerIntake, lease: &Lease, s: &S
                 ));
             }
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(interval).await;
     }
 }
 
