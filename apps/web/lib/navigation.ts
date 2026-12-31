@@ -1,4 +1,4 @@
-import { hasPermission } from "./access.ts";
+import { canReviewIncidents, hasPermission } from "./access.ts";
 
 /** One page of the app that has a place in the navigation. */
 export interface NavPage {
@@ -11,9 +11,11 @@ export interface NavPage {
   keywords?: string;
   /**
    * What the page needs. A role without it cannot use the page at all, so its tab and its
-   * search result are left out. Pages a role can read but not change carry none.
+   * search result are left out. Editing is checked separately on the page.
    */
   permission?: string;
+  /** Extra checks for pages that require more than a single permission. */
+  visible?: (permissions: readonly string[] | undefined, role?: string) => boolean;
   /** Other addresses that belong to this page and do not start with `href`. */
   also?: string[];
   /** Pages of its own that show the entry's tabs too (Access: teams, roles, policy). */
@@ -24,8 +26,6 @@ export interface NavPage {
 export interface NavEntry {
   id: string;
   label: string;
-  /** What the entry as a whole needs, on top of what each page needs. */
-  permission?: string;
   /** Set apart from the daily entries. */
   secondary?: boolean;
   /** The page the entry opens for a role that lacks `without`. Everyone else gets the first page. */
@@ -54,38 +54,42 @@ export const NAV_ENTRIES: NavEntry[] = [
     id: "executions",
     label: "Executions",
     pages: [
-      { href: "/executions", label: "Executions", keywords: "runs history logs stop cancel run" },
-      { href: "/agent-teams/runs", label: "Team runs", keywords: "executions agent teams history pipeline" },
-      { href: "/schedules", label: "Schedules", keywords: "cron triggers repeat recurring every morning daily next run pause" },
+      { href: "/executions", permission: "executions:read", label: "Executions", keywords: "runs history logs stop cancel run" },
+      { href: "/agent-teams/runs", permission: "harnesses:read", label: "Team runs", keywords: "executions agent teams history pipeline" },
+      { href: "/schedules", permission: "agents:read", label: "Schedules", keywords: "cron triggers repeat recurring every morning daily next run pause" },
     ],
   },
   {
     id: "review",
     label: "Review",
-    // Both queues are decided with this permission. Someone who proposed a change reaches it
-    // from its agent or skill.
-    permission: "approvals:decide",
     pages: [
       { href: "/approvals", label: "Approvals", keywords: "review pending human approve reject decide permission", permission: "approvals:decide" },
-      { href: "/changes", label: "Changes", keywords: "proposals review restore rollback versions diff" },
+      // Someone who proposed a change can still reach it from the agent or skill.
+      { href: "/changes", permission: "approvals:decide", visible: (permissions) => hasPermission(permissions, "agents:read"), label: "Changes", keywords: "proposals review restore rollback versions diff" },
+      {
+        href: "/work/kubernetes/incidents",
+        label: "Incident review",
+        keywords: "kubernetes k8s deployments reports evidence",
+        visible: canReviewIncidents,
+      },
     ],
   },
   {
     id: "agents",
     label: "Agents",
     pages: [
-      { href: "/agents", label: "Agents", keywords: "definitions agent studio guided setup stop pause rename archive delete agent budget limits cost timeout", also: ["/composer"] },
-      { href: "/agent-teams", label: "Agent teams", keywords: "pipeline orchestration" },
-      { href: "/skills", label: "Skills", keywords: "skill.md packages" },
+      { href: "/agents", permission: "agents:read", label: "Agents", keywords: "definitions agent studio guided setup stop pause rename archive delete agent budget limits cost timeout", also: ["/composer"] },
+      { href: "/agent-teams", permission: "harnesses:read", label: "Agent teams", keywords: "pipeline orchestration" },
+      { href: "/skills", permission: "agents:read", label: "Skills", keywords: "skill.md packages" },
     ],
   },
   {
     id: "connections",
     label: "Connections",
     pages: [
-      { href: "/connections", label: "Connections", keywords: "connectors integrations github gitlab telegram webhook" },
-      { href: "/models", label: "Model providers", keywords: "models llm openai gateway" },
-      { href: "/outputs", label: "Notifications", keywords: "outputs notify slack mattermost telegram webhook email" },
+      { href: "/connections", permission: "connections:read", label: "Connections", keywords: "connectors integrations github gitlab telegram webhook" },
+      { href: "/models", permission: "providers:read", label: "Model providers", keywords: "models llm openai gateway" },
+      { href: "/outputs", permission: "settings:read", label: "Notifications", keywords: "outputs notify slack mattermost telegram webhook email" },
     ],
   },
   {
@@ -97,12 +101,14 @@ export const NAV_ENTRIES: NavEntry[] = [
     pages: [
       {
         href: "/workers",
+        permission: "harnesses:read",
         label: "Workers",
         keywords: "setups profiles launches docker kubernetes infrastructure",
         sections: ["/harnesses", "/environments"],
       },
       {
         href: "/access",
+        permission: "members:read",
         label: "Access",
         keywords: "people members users invite deactivate access teams roles rbac permissions isolation sharing",
         sections: ["/access/teams", "/access/roles", "/access/policy"],
@@ -147,10 +153,29 @@ export const ACCOUNT_PAGES: NavPage[] = [
 
 /** The pages inside Workers. Each is a page of its own that search finds by name. */
 export const WORKER_PAGES: NavPage[] = [
-  { href: "/workers", label: "Workers" },
-  { href: "/harnesses", label: "Harnesses", keywords: "adapters opencode pi mock claude" },
-  { href: "/environments", label: "Worker variables", keywords: "env variables environments" },
+  { href: "/workers", permission: "harnesses:read", label: "Workers" },
+  { href: "/harnesses", permission: "harnesses:read", label: "Harnesses", keywords: "adapters opencode pi mock claude" },
+  { href: "/environments", permission: "settings:read", label: "Worker variables", keywords: "env variables environments" },
 ];
+
+export function workerPagesFor(permissions: readonly string[] | undefined): NavPage[] {
+  return WORKER_PAGES.filter((page) => !page.permission || hasPermission(permissions, page.permission));
+}
+
+/** Which reads may power the shell, including already cached data after a role change. */
+export function shellReads(permissions: readonly string[] | undefined) {
+  const agents = hasPermission(permissions, "agents:read");
+  const executions = hasPermission(permissions, "executions:read");
+  const harnesses = hasPermission(permissions, "harnesses:read");
+  const connections = hasPermission(permissions, "connections:read");
+  const providers = hasPermission(permissions, "providers:read");
+  const settings = hasPermission(permissions, "settings:read");
+  return {
+    agents, executions, harnesses, connections, providers, settings,
+    activity: agents && executions,
+    setup: harnesses && connections && providers && settings,
+  };
+}
 
 /** What "Start work" needs: it starts an execution. */
 export const START_WORK_PERMISSION = "executions:create";
@@ -162,7 +187,7 @@ export function isActivePath(pathname: string, href: string): boolean {
 
 /** The "Start work" composer. "/workers" is a different page. */
 export function isWorkPath(pathname: string): boolean {
-  return isActivePath(pathname, "/work");
+  return isActivePath(pathname, "/work") && !isActivePath(pathname, "/work/kubernetes/incidents");
 }
 
 /**
@@ -190,15 +215,19 @@ export function locate(pathname: string): { entry: NavEntry; page: NavPage } | u
  * permissions are known (`undefined`) whatever needs one stays out, so it never appears and
  * then vanishes.
  */
-export function navEntriesFor(permissions: readonly string[] | undefined): MenuEntry[] {
+export function navEntriesFor(permissions: readonly string[] | undefined, role?: string): MenuEntry[] {
   const allowed = (permission?: string) => !permission || hasPermission(permissions, permission);
-  return NAV_ENTRIES.filter((entry) => allowed(entry.permission))
-    .map((entry) => ({ ...entry, pages: entry.pages.filter((page) => allowed(page.permission)) }))
+  return NAV_ENTRIES.map((entry) => ({
+    ...entry,
+    pages: entry.pages.filter((page) => allowed(page.permission) && (!page.visible || page.visible(permissions, role))),
+  }))
     .filter((entry) => entry.pages.length > 0)
     .map((entry) => {
       const other = entry.opens && !allowed(entry.opens.without) ? entry.opens.href : undefined;
       const page = entry.pages.find((item) => item.href === other) ?? entry.pages[0];
-      return { ...entry, href: page.href };
+      // When the namesake page is unavailable, name the destination users can actually open.
+      const label = ["agents", "executions", "connections"].includes(entry.id) ? page.label : entry.label;
+      return { ...entry, label, href: page.href };
     });
 }
 
@@ -209,25 +238,33 @@ export function navEntriesFor(permissions: readonly string[] | undefined): MenuE
 export function tabsFor(
   pathname: string,
   permissions: readonly string[] | undefined,
+  role?: string,
 ): { entry: NavEntry; page: NavPage } | undefined {
   const here = locate(pathname);
   if (!here) return undefined;
   if (pathname !== here.page.href && !here.page.sections?.includes(pathname)) return undefined;
-  const entry = navEntriesFor(permissions).find((item) => item.id === here.entry.id);
-  if (!entry || entry.pages.length < 2) return undefined;
+  const entry = navEntriesFor(permissions, role).find((item) => item.id === here.entry.id);
+  if (!entry || entry.pages.length < 2 || !entry.pages.includes(here.page)) return undefined;
   return { entry, page: here.page };
 }
 
+/** Keep the first slot ready when a search has no results yet. */
+export function commandCursor(index: number, count: number): number {
+  return Math.max(0, Math.min(index, count - 1));
+}
+
 /** Every page search can jump to, with the entry it is under when that has another name. */
-export function searchPagesFor(permissions: readonly string[] | undefined): { page: NavPage; under?: string }[] {
-  const menu = navEntriesFor(permissions).flatMap((entry) =>
-    entry.pages.flatMap((page): { page: NavPage; under?: string }[] => {
+export function searchPagesFor(permissions: readonly string[] | undefined, role?: string): { page: NavPage; under?: string }[] {
+  const menu = navEntriesFor(permissions, role).flatMap((entry) =>
+    entry.pages.map((page) => {
       const under = page.label === entry.label ? undefined : entry.label;
-      const inner = page.href === "/workers" ? WORKER_PAGES.slice(1) : [];
-      return [{ page, under }, ...inner.map((item) => ({ page: item, under: entry.label }))];
+      return { page, under };
     }),
   );
-  return [...menu, ...ACCOUNT_PAGES.map((page) => ({ page, under: page.href === "/account" ? undefined : "Your account" }))];
+  const workers = workerPagesFor(permissions)
+    .filter((page) => page.href !== "/workers")
+    .map((page) => ({ page, under: "Settings" }));
+  return [...menu, ...workers, ...ACCOUNT_PAGES.map((page) => ({ page, under: page.href === "/account" ? undefined : "Your account" }))];
 }
 
 /** Pages inside a tab that have a name of their own, for the browser title. */
@@ -258,8 +295,8 @@ export function pageNameAt(pathname: string): string | undefined {
  */
 const MOBILE_PRIMARY = ["overview", "executions", "review", "agents", "work", "connections"];
 
-export function mobilePrimaryFor(permissions: readonly string[] | undefined): string[] {
-  const usable = new Set(navEntriesFor(permissions).map((entry) => entry.id));
+export function mobilePrimaryFor(permissions: readonly string[] | undefined, role?: string): string[] {
+  const usable = new Set(navEntriesFor(permissions, role).map((entry) => entry.id));
   if (hasPermission(permissions, START_WORK_PERMISSION)) usable.add("work");
   // Until the permissions are known, only the usual four are candidates, so a place does
   // not step in and then step out again.

@@ -13,6 +13,30 @@ use orbit_contracts::work_decision::ReadAnswer;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Select a desired image from the same Deployment GET as the generation
+/// check. A later namespace inventory could already describe another rollout.
+pub fn desired_image(
+    object: &Value,
+    target: &orbit_contracts::operations::readiness::Target,
+    generation: u64,
+    container: &str,
+) -> Option<String> {
+    if object["metadata"]["generation"] != generation
+        || !object["metadata"]["deletionTimestamp"].is_null()
+    {
+        return None;
+    }
+    inventory::project_template(object, &target.namespace)?
+        .into_iter()
+        .find(|row| {
+            row.uid == target.uid
+                && row.deployment == target.name
+                && row.name == container
+                && !row.init
+        })
+        .map(|row| row.image)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resource {
     Pods,

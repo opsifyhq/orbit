@@ -3,8 +3,9 @@
 import type { ReactNode } from "react";
 
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Skeleton } from "@/components/ui/skeleton";
-import { hasPermission } from "@/lib/access";
+import { canReviewIncidents, hasPermission } from "@/lib/access";
 import { useMe } from "@/lib/queries";
 import { cannotSentence, ownerOnlySentence, type ItemNeed } from "@/lib/role-can";
 
@@ -69,6 +70,21 @@ export function RoleGate({
     return (
       <Callout tone="neutral" title={mine === false ? "Not yours to change" : "Not available for your role"}>
         {can.reason(action)}
+      </Callout>
+    );
+  }
+  return <>{children}</>;
+}
+
+/** Mount incident queries only after the current user can review evidence. */
+export function IncidentReviewGate({ children }: { children: ReactNode }) {
+  const me = useMe();
+  if (me.isPending) return <Skeleton className="h-64 rounded-xl" />;
+  if (me.isError) return <LoadError title="Could not check your access to incident reports" query={me} />;
+  if (!canReviewIncidents(me.data.permissions, me.data.user.role)) {
+    return (
+      <Callout tone="neutral" title="Not available for your role">
+        Only Owners and Admins with audit access can review incident reports.
       </Callout>
     );
   }

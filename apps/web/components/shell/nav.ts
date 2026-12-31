@@ -49,6 +49,7 @@ export const PAGE_ICONS: Record<string, LucideIcon> = {
   "/account#tokens": KeyRound,
   "/approvals": ShieldCheck,
   "/changes": GitPullRequestArrow,
+  "/work/kubernetes/incidents": ShieldCheck,
   "/agents": Bot,
   "/agent-teams": Workflow,
   "/skills": BookOpen,

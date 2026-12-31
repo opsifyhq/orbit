@@ -646,22 +646,8 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
     assert_eq!(audited.len(), 8);
 }
 
-#[tokio::test]
-async fn a_bound_deployment_opens_one_investigation_across_takeover() {
-    use orbit_contracts::intake::{
-        Admission, Admitted, Batch, Order, Position, Record, Revision, Scope,
-        INTAKE_CONTRACT_VERSION,
-    };
-    use orbit_contracts::operations::investigation::{Attempt, Evidence, READS, RESOURCES};
-    use orbit_contracts::operations::readiness::{ObservationLease, ReadFailure};
-    use orbit_store::intake::IntakeWorker;
-    let Some(app) = test_app(true).await else {
-        return;
-    };
-    let owner = owner_user(&app).await;
-    let token = token_for(&app.store, app.org_id, owner.id, "observe").await;
-    let source = Uuid::now_v7();
-    let profile = d2_profile(&app, "reader").await;
+async fn deployment_spec(app: &TestApp, owner: Uuid, source: Uuid) -> Value {
+    use orbit_contracts::operations::investigation::{READS, RESOURCES};
     let connector = app
         .store
         .get_connector_by_slug(app.org_id, "kubernetes")
@@ -678,7 +664,7 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
             &config,
             &[],
             None,
-            Some(owner.id),
+            Some(owner),
         )
         .await
         .unwrap();
@@ -687,14 +673,141 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
     ))
     .unwrap();
     spec["tenant"] = json!(app.org_id);
-    spec["owner"] = json!(owner.id);
+    spec["owner"] = json!(owner);
     spec["subjects"][0]["resource"]["tenant"] = json!(app.org_id);
     spec["actor"] = json!({"kind":"agent","id":app.agent_id});
     spec["occurs"]["source"] = json!(source);
     spec["connections"] = json!([connection.id]);
-    spec["escalation"]["notify"][0]["id"] = json!(owner.id);
+    spec["escalation"]["notify"][0]["id"] = json!(owner);
     spec["actions"] =
         json!(READS.map(|cap| json!({"capability":cap,"effect":"read","approvalRequired":false})));
+    spec
+}
+
+#[tokio::test]
+async fn deployment_binding_reserves_only_the_current_non_retired_version() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "bind").await;
+    let profile = d2_profile(&app, "reader").await;
+    let source = Uuid::now_v7();
+    let mut spec = deployment_spec(&app, owner.id, source).await;
+    let create_duty = |spec| create(&app, &token, spec);
+    let bind = |id: Uuid, version: i32| {
+        send(
+            &app.router,
+            auth_post(
+                &format!("/api/v1/responsibilities/{id}/observe-deployment"),
+                &token,
+                json!({"version":version,"profileId":profile}),
+            ),
+        )
+    };
+    let mut unrelated = spec.clone();
+    unrelated["name"] = json!("Other reads");
+    unrelated["actions"] =
+        json!([{"capability":"kubernetes.pods.list","effect":"read","approvalRequired":false}]);
+    let (status, other) = create_duty(unrelated).await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+    assert_eq!(bind(id_of(&other), 1).await.0, StatusCode::BAD_REQUEST);
+
+    let (_, first) = create_duty(spec.clone()).await;
+    let id = id_of(&first);
+    assert_eq!(bind(id, 1).await.1, json!(source));
+    // Simulate the pre-upgrade registration that the new API refuses to
+    // create. The shared authority view must also deny this existing source.
+    let mut tx = app.store.pool().begin().await.unwrap();
+    sqlx::query("UPDATE deployment_duties SET responsibility_id=$2 WHERE source_id=$1")
+        .bind(source)
+        .bind(id_of(&other))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM active_deployment_duties WHERE source_id=$1)",
+    )
+    .bind(source)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(!active);
+    tx.rollback().await.unwrap();
+    assert_eq!(act(&app, &token, id, "pause").await.0, StatusCode::OK);
+    let mut competing = spec.clone();
+    competing["name"] = json!("Competing duty");
+    competing["occurs"]["source"] = json!(Uuid::now_v7());
+    let (_, other) = create_duty(competing).await;
+    let other = id_of(&other);
+    assert_eq!(bind(other, 1).await.0, StatusCode::CONFLICT);
+    assert_eq!(act(&app, &token, id, "resume").await.0, StatusCode::OK);
+    let versions = format!("/api/v1/responsibilities/{id}/versions");
+    for version in [2, 3] {
+        let next = Uuid::now_v7();
+        spec["occurs"]["source"] = json!(next);
+        if version == 3 {
+            spec["subjects"][0]["resource"]["uid"] = json!(Uuid::now_v7());
+        }
+        let (status, body) = send(
+            &app.router,
+            auth_post(
+                &versions,
+                &token,
+                json!({"expectedVersion":version-1,"spec":spec}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(bind(id, version).await.1, json!(next));
+        assert!(app
+            .store
+            .deployment_version(app.org_id, source)
+            .await
+            .is_err());
+        let progress = app
+            .store
+            .deployment_progress(app.org_id, source)
+            .await
+            .unwrap();
+        assert_eq!(progress["active"], false);
+        assert_eq!(progress["version"], 1);
+    }
+    // Replacement frees the old UID. Retirement frees the new UID, even for
+    // simultaneous attempts by two other responsibilities.
+    assert_eq!(bind(other, 1).await.0, StatusCode::OK);
+    assert_eq!(act(&app, &token, id, "retire").await.0, StatusCode::OK);
+    let mut contenders = vec![];
+    for name in ["next", "rival"] {
+        spec["name"] = json!(name);
+        spec["occurs"]["source"] = json!(Uuid::now_v7());
+        contenders.push(id_of(&create_duty(spec.clone()).await.1));
+    }
+    let (a, b) = tokio::join!(bind(contenders[0], 1), bind(contenders[1], 1));
+    assert!(matches!(
+        (a.0, b.0),
+        (StatusCode::OK, StatusCode::CONFLICT) | (StatusCode::CONFLICT, StatusCode::OK)
+    ));
+}
+
+#[tokio::test]
+async fn a_bound_deployment_opens_one_investigation_across_takeover() {
+    use orbit_contracts::intake::{
+        Admission, Admitted, Batch, Order, Position, Record, Revision, Scope,
+        INTAKE_CONTRACT_VERSION,
+    };
+    use orbit_contracts::operations::investigation::{Attempt, Evidence, RESOURCES};
+    use orbit_contracts::operations::readiness::{ObservationLease, ReadFailure};
+    use orbit_store::intake::IntakeWorker;
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "observe").await;
+    let source = Uuid::now_v7();
+    let profile = d2_profile(&app, "reader").await;
+    let spec = deployment_spec(&app, owner.id, source).await;
+    let connection: Uuid = serde_json::from_value(spec["connections"][0].clone()).unwrap();
     let uid = spec["subjects"][0]["resource"]["uid"]
         .as_str()
         .unwrap()
@@ -813,6 +926,27 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let mut config = json!({"apiServer":"https://k8s.example.test:6443","namespaces":["shop"],
+        "allowedResources":RESOURCES.into_iter().filter(|r| *r!="replicasets").collect::<Vec<_>>()});
+    app.store
+        .update_connection(app.org_id, connection, None, Some(&config), None, None)
+        .await
+        .unwrap();
+    let progress = app
+        .store
+        .deployment_progress(app.org_id, source)
+        .await
+        .unwrap();
+    assert_eq!(
+        progress["diagnosis"],
+        json!({"dutyPermitted":true,"missingResources":["replicasets"]})
+    );
+    assert_eq!(send(&app.router, claim_request()).await.1, Value::Null);
+    config["allowedResources"] = json!(RESOURCES);
+    app.store
+        .update_connection(app.org_id, connection, None, Some(&config), None, None)
+        .await
+        .unwrap();
     let ((sa, a), (sb, b)) = tokio::join!(
         send(&app.router, claim_request()),
         send(&app.router, claim_request())
@@ -837,11 +971,50 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         send(&app.router, submit(forged)).await.0,
         StatusCode::BAD_REQUEST
     );
+    let (status, list) = send(
+        &app.router,
+        auth_get("/api/v1/incidents?recent=true", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list[0]["id"], json!(run.incident));
+    assert_eq!(list[0]["namespace"], "shop");
+    assert_eq!(list[0]["deployment"], "checkout");
+    assert!(list[0].get("payload").is_none());
     let receipt_path = format!("/api/v1/incidents/{}/report", run.incident);
     assert_eq!(
         send(&app.router, auth_get(&receipt_path, &token)).await.0,
         StatusCode::NOT_FOUND
     );
+    // A quick duty pause cannot revive the previous sample or an in-flight
+    // attempt, even if a fresh sample names the same Deployment generation.
+    assert_eq!(act(&app, &token, id, "pause").await.0, StatusCode::OK);
+    assert_eq!(act(&app, &token, id, "resume").await.0, StatusCode::OK);
+    let progress = app
+        .store
+        .deployment_progress(app.org_id, source)
+        .await
+        .unwrap();
+    assert_eq!(progress["stale"], true);
+    assert_eq!(
+        send(&app.router, submit(delivery.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE intake_records SET changed_at=clock_timestamp() WHERE source_id=$1")
+        .bind(source)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        send(&app.router, submit(delivery.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    // Move the interruption behind the attempt for the accepted-delivery control.
+    sqlx::query("UPDATE responsibilities SET updated_at=now()-interval '1 minute' WHERE id=$1")
+        .bind(id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
     let ((sa, a), (sb, b)) = tokio::join!(
         send(&app.router, submit(delivery.clone())),
         send(&app.router, submit(delivery.clone()))
@@ -874,6 +1047,38 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         .diagnosis_receipt(Uuid::now_v7(), run.incident)
         .await
         .is_err());
+    use orbit_contracts::incident::{Advance, Phase, Severity};
+    let advance = |expected_version, observed_sequence, phase| {
+        let change = Advance {
+            owner: owner.id,
+            expected_version,
+            observed_sequence,
+            phase,
+            severity: Severity::Warning,
+        };
+        let store = &app.store;
+        let org = app.org_id;
+        async move { store.advance_incident(org, run.incident, &change).await }
+    };
+    advance(1, 2, Phase::Investigating).await.unwrap();
+    advance(2, 2, Phase::Observing).await.unwrap();
+    // Move the persisted sample to the end of a healthy window without sleeping.
+    sqlx::query("UPDATE intake_records SET attention=false,changed_at=now(),
+        payload=jsonb_set(jsonb_set(payload::jsonb,'{readiness,available}','2'),
+            '{window}',jsonb_build_object('generation',1,'degraded',false,'since',$2::bigint-45,'at',$2::bigint))::json
+        WHERE source_id=$1").bind(source).bind(now).execute(app.store.pool()).await.unwrap();
+    sqlx::query("UPDATE intake_sources SET sequence=3 WHERE id=$1")
+        .bind(source)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let age_resume = || {
+        sqlx::query("UPDATE responsibilities SET updated_at=now()-interval '1 minute' WHERE id=$1")
+            .bind(id)
+            .execute(app.store.pool())
+    };
+    age_resume().await.unwrap();
+    let resolve = || advance(3, 3, Phase::Resolved);
     let target = app
         .store
         .deployment_target(
@@ -897,6 +1102,21 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
     assert_eq!(view["history"][0]["reason"], "sustained_failure");
     assert_eq!(view["lastFailure"], "denied");
     assert_eq!(view["stale"], true);
+    assert_eq!(
+        view["diagnosis"],
+        json!({"dutyPermitted":true,"missingResources":[]})
+    );
+    assert!(matches!(
+        resolve().await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    sqlx::query(
+        "UPDATE deployment_duties SET fault_at=now()-interval '1 minute' WHERE source_id=$1",
+    )
+    .bind(source)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
     assert_eq!(act(&app, &token, id, "pause").await.0, StatusCode::OK);
     assert!(app
         .store
@@ -910,4 +1130,42 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         )
         .await
         .is_err());
+    assert!(matches!(
+        resolve().await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    assert_eq!(act(&app, &token, id, "resume").await.0, StatusCode::OK);
+    assert!(matches!(
+        resolve().await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    age_resume().await.unwrap();
+    let operator = orbit_store::intake_control::IntakeOperator {
+        reason: "restart observer".into(),
+        ..Default::default()
+    };
+    for paused in [true, false] {
+        assert!(app
+            .store
+            .pause_intake_source(app.org_id, source, paused, &operator)
+            .await
+            .unwrap());
+        assert!(matches!(
+            resolve().await,
+            Err(orbit_store::StoreError::Conflict(_))
+        ));
+        let progress = app
+            .store
+            .deployment_progress(app.org_id, source)
+            .await
+            .unwrap();
+        assert_eq!(progress["stale"], true);
+        assert_eq!(progress["lastFailure"], "denied");
+    }
+    sqlx::query("UPDATE intake_sources SET resumed_at=now()-interval '1 minute' WHERE id=$1")
+        .bind(source)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(resolve().await.unwrap(), 4);
 }

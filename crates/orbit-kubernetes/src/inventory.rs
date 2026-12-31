@@ -56,7 +56,7 @@ fn project(pod: &Value, ns: &str) -> Option<Vec<Container>> {
     Some(rows)
 }
 
-fn project_template(item: &Value, ns: &str) -> Option<Vec<TemplateImage>> {
+pub(super) fn project_template(item: &Value, ns: &str) -> Option<Vec<TemplateImage>> {
     let m = &item["metadata"];
     if m["namespace"].as_str() != Some(ns) || item.get("kind").is_some_and(|k| k != "Deployment") {
         return None;

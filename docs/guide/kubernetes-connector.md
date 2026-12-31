@@ -154,6 +154,13 @@ ORBIT can watch one Deployment and open an incident when it stays unready for 30
 This is set up through the API and with a second worker process; there is no form for it.
 The observer only reads. It never calls a model and cannot change a workload.
 
+**Upgrading an existing observer.** Pause the responsibility before upgrading.
+Apply the migrations and finish upgrading every API replica before updating the
+web app. Restart observers on the matching worker image, check their read grants
+and resume the duty. Wait for a fresh healthy interval before resolving incidents.
+During a mixed rollout an older API can accept previous evidence or ignore recent
+page cursors. If rolling back clients, roll back the web app first.
+
 A *responsibility* is a standing duty that ORBIT stores: who owns it, which agent or team it
 is for, what it is about and which actions it may use
 ([ADR 0025](../decisions/0025-owned-responsibilities.md)). Here it names the Deployment to
@@ -222,7 +229,9 @@ responsibility can do it. Every API replica and the worker must have the same ve
    ```
 
    Name exactly one connection and one Deployment, and no action that needs approval. This
-   one action is enough to watch the Deployment. The
+   action, `kubernetes.deployments.get`, is required even on previously bound versions.
+   A duty without it stops observing after upgrade. To restore observation, publish
+   a corrected version with a new source UUID and bind it. The
    [incident report](#deliver-a-read-only-incident-report) needs more.
 4. **Bind the observer.** Send `{"version": 1, "profileId": "<worker setup UUID>"}` to
    `POST /api/v1/responsibilities/{responsibility_id}/observe-deployment`. The answer is the
@@ -270,9 +279,14 @@ value in angle brackets.
   stored position.
 - A Deployment that was deleted and created again has another UID. Make a new version of the
   responsibility with a new source UUID.
-- A new version of the responsibility stops the current observer. A source stays with the
-  version it was bound to and cannot be moved to another.
-- Resolving an incident needs 45 seconds of fresh, unbroken health.
+- Publishing a new version stops observation under the previous version and releases
+  the target. Bind the new version with a fresh source UUID even when the Deployment UID
+  stays the same. Update the worker settings and restart the observer. The old source,
+  incidents and receipts stay with the previous version. Retirement also releases
+  the target. A paused duty keeps its reservation.
+- Resolving an incident requires an active observer and 45 seconds of fresh, unbroken
+  health on that source after the most recent read failure or resume. An old source
+  cannot use a replacement's observations to claim recovery.
 
 **Follow and control it**
 
@@ -291,12 +305,15 @@ does not run the assigned agent's model, code or tools. It has no write
 operation. Keep this option off for duties that require an agent harness,
 a different receiver, or a more detailed assessment.
 
-For this option use a dedicated service account with namespace-scoped GET and
-list on Deployments and pods, list on ReplicaSets and events, and GET on
-pods/log. Listing exposes namespace-wide metadata to the worker. Use an
+For this option use a dedicated service account with namespace-scoped GET on
+the named Deployment, GET and list on pods, list on ReplicaSets and events, and
+GET on pods/log. The worker takes the desired image from the same Deployment
+read that checked its generation. Listing exposes namespace-wide metadata to the worker. Use an
 isolated namespace when that scope is too wide. Grant no Secret permission.
-The connection's explicit resources must include `deployments`, `replicasets`,
-`pods`, `pods/log` and `events`. Include each of the following read actions
+In the connection's **Advanced config**, set `allowedResources` explicitly
+to `["deployments", "replicasets", "pods", "pods/log", "events"]` for this
+dedicated reader. Selecting connector capabilities alone leaves out
+`replicasets`. Include each of the following read actions
 in the approved duty version with the `kubernetes.` prefix.
 
 - `deployments.get` and `deployments.inventory`
@@ -304,7 +321,15 @@ in the approved duty version with the `kubernetes.` prefix.
 - `events.list` and `pods.revision_signals`
 
 The ReplicaSet allowance covers the fixed controller join only. It adds
-no generic tool. Configure the observer settings with a `diagnosis` object
+no generic tool. Before starting diagnosis, check
+`GET /api/v1/incidents/deployments/{source}`. Expect `active: true`,
+`diagnosis.dutyPermitted: true` and an empty `diagnosis.missingResources` list.
+If the duty lacks permission, review its actions and evidence requirements.
+If resources are missing, review the connection scope with its owner.
+These checks cover saved configuration only. Verify the service account's
+actual reads separately.
+
+Configure the observer settings with a `diagnosis` object
 containing `revision` (40 hex characters) and `imageDigest` (`sha256:` and
 64 hex characters). These are declarations. Verify the running worker
 independently when qualifying a deployment. Leave the field absent for
@@ -313,15 +338,19 @@ observation alone.
 One open incident permits one diagnostic run. A worker has 30 seconds per
 attempt and at most the duty's attempt budget, capped at three within 180
 seconds. Loss of lease, pause, revoked scope, stale data and confirmed health
-block new delivery. On a read failure the worker can return a partial
+block new delivery. After resuming the duty or its source, wait for a fresh
+reading and a new attempt. Already accepted reports keep their receipts.
+On a read failure the worker can return a partial
 assessment based on the admitted observation. It samples one owned container,
 checks identity around current and previous logs and retains only counts
 and fingerprints. The desired image reference and running image ID are
 different kinds of identifiers. Their fingerprints do not establish drift.
 Warning counts describe the returned list, not a causal or time correlation.
 
-Open **Start work → Check namespace access → Review incident reports of watched
-Deployments**.
+Open **Review → Incident review** or go through **Start work → Check namespace
+access → Review incident reports of watched Deployments**. Incidents with the
+most recent updates appear first. Within an incident the latest transition
+appears first.
 The address for one incident is `/work/kubernetes/incidents/{id}`.
 The receipt endpoint is `GET /api/v1/incidents/{id}/report`. The control
 plane recomputes the content digest before returning a report from the

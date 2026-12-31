@@ -13,6 +13,7 @@ struct Current {
     owner_id: Uuid,
     attempts: i32,
     worker: String,
+    eligible_since: chrono::DateTime<chrono::Utc>,
     observed_at: chrono::DateTime<chrono::Utc>,
     counts: Json<orbit_contracts::operations::readiness::Readiness>,
     max_attempts: i32,
@@ -34,11 +35,13 @@ async fn current(
         return Ok(None);
     }
     Ok(sqlx::query_as("SELECT q.incident_id,q.owner_id,q.attempts,s.holder AS worker,
+        greatest(d.fault_at,s.resumed_at,duty.updated_at) AS eligible_since,
         to_timestamp((r.payload->'window'->>'at')::bigint) AS observed_at,r.payload->'readiness' AS counts,
         least(3,(v.spec->'budgets'->>'attemptsPerOccurrence')::integer) AS max_attempts,
         NOT EXISTS (SELECT FROM deployment_attempts a WHERE a.incident_id=i.id
           AND a.started_at>clock_timestamp()-interval '30 seconds') AS ready
        FROM active_deployment_duties d JOIN intake_sources s ON s.id=d.source_id
+       JOIN responsibilities duty ON duty.id=d.responsibility_id
        JOIN connections c ON c.id=d.connection_id
        JOIN responsibility_versions v ON v.responsibility_id=d.responsibility_id AND v.version=d.version
        JOIN incidents i ON i.source_id=d.source_id
@@ -51,9 +54,9 @@ async fn current(
        AND o.closed_at IS NULL AND r.present AND r.attention
        AND r.changed_at>clock_timestamp()-interval '10 seconds'
        AND (r.payload->'window'->>'at')::bigint>=extract(epoch from clock_timestamp())-10
-       AND (d.fault_at IS NULL OR d.fault_at<r.changed_at)
+       AND greatest(d.fault_at,s.resumed_at,duty.updated_at)<r.changed_at
        AND NOT EXISTS(SELECT FROM deployment_reports WHERE incident_id=i.id)
-       FOR UPDATE OF q").bind(source).bind(Json(RESOURCES)).fetch_optional(&mut **tx).await?)
+       FOR UPDATE OF q FOR SHARE OF duty").bind(source).bind(Json(RESOURCES)).fetch_optional(&mut **tx).await?)
 }
 
 impl Store {
@@ -124,13 +127,14 @@ impl Store {
         let (Json(run),): (Json<Attempt>,) = sqlx::query_as(
             "SELECT observation FROM deployment_attempts
        WHERE incident_id=$1 AND id=$2 AND number=$3 AND generation=$4 AND worker_token_id=$5
-         AND started_at>clock_timestamp()-interval '30 seconds'",
+         AND started_at>$6 AND started_at>clock_timestamp()-interval '30 seconds'",
         )
         .bind(row.incident_id)
         .bind(delivery.attempt)
         .bind(row.attempts)
         .bind(delivery.generation as i64)
         .bind(w.token_id)
+        .bind(row.eligible_since)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(stale)?;

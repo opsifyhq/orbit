@@ -5670,8 +5670,10 @@ export interface components {
         /** @enum {string} */
         IncidentSeverity: "warning" | "critical";
         IncidentSummary: {
+            deployment?: string | null;
             /** Format: uuid */
             id: string;
+            namespace?: string | null;
             /** Format: int64 */
             observedSequence: number;
             /** Format: int64 */
@@ -13015,6 +13017,9 @@ export interface operations {
         parameters: {
             query?: {
                 after?: string;
+                recent?: boolean;
+                beforeTime?: string;
+                beforeId?: string;
             };
             header?: never;
             path?: never;
@@ -13071,6 +13076,8 @@ export interface operations {
         parameters: {
             query?: {
                 after?: number;
+                recent?: boolean;
+                before?: number;
             };
             header?: never;
             path: {

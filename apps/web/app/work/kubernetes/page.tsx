@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { useCan } from "@/components/role-gate";
+import { canReviewIncidents } from "@/lib/access";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -11,11 +11,11 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Select } from "@/components/ui/select";
 import { docRoute } from "@/lib/docs";
 import { deploymentName, namespaceCheck } from "@/lib/namespace-check";
-import { useConnections } from "@/lib/queries";
+import { useConnections, useMe } from "@/lib/queries";
 
 export default function NamespaceCheckPage() {
   const query = useConnections();
-  const review = useCan("audit:read");
+  const me = useMe().data;
   const options = query.data?.filter((c) => c.connectorSlug === "kubernetes") ?? [];
   const [id, select] = useState("");
   const [namespace, choose] = useState("");
@@ -30,7 +30,7 @@ export default function NamespaceCheckPage() {
         back={{ href: "/work", label: "Start work" }}
         description="See whether a Kubernetes connection's saved settings allow reading one Deployment. Nothing is sent to the cluster and no model is called."
       />
-      {review.allowed && <Link className="inline-block underline" href="/work/kubernetes/incidents">Review incident reports of watched Deployments</Link>}
+      {canReviewIncidents(me?.permissions, me?.user.role) && <Link className="inline-block underline" href="/work/kubernetes/incidents">Review incident reports of watched Deployments</Link>}
       {query.isError ? <LoadError title="Could not load connections" query={query} /> :
         query.isPending ? <p role="status">Loading connections…</p> :
         !options.length ? <Callout tone="info" title="Kubernetes connection needed">

@@ -395,6 +395,49 @@ async fn upgrade(url: String) {
         .await
         .unwrap();
 
+    // The old observer kept the target even when its duty was superseded
+    // or retired. A paused duty must survive the same migration unchanged.
+    sqlx::migrate!("./migrations")
+        .run_to(142, &pool)
+        .await
+        .expect("migrate to 0142");
+    let mut bindings = vec![];
+    for (state, version, released) in [
+        ("active", 2, true),
+        ("retired", 1, true),
+        ("paused", 1, false),
+    ] {
+        let duty = Uuid::now_v7();
+        let source = Uuid::now_v7();
+        sqlx::query("INSERT INTO responsibilities(id,org_id,name,state,current_version,owner_user_id,retired_at)
+            VALUES($1,$2,$3,$3,$4,$5,CASE WHEN $3='retired' THEN now() END)")
+            .bind(duty).bind(org).bind(state).bind(version).bind(Uuid::now_v7())
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO responsibility_versions(responsibility_id,version,org_id,spec,digest)
+            SELECT $1,n,$2,'{}','fixture' FROM generate_series(1,$3) n",
+        )
+        .bind(duty)
+        .bind(org)
+        .bind(version)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO intake_sources(id,org_id,kind,descriptor)
+            VALUES($1,$2,'kubernetes.deployment.v1','{}')",
+        )
+        .bind(source)
+        .bind(org)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO deployment_duties(source_id,org_id,responsibility_id,version,profile_id,connection_id,target)
+            VALUES($1,$2,$3,1,gen_random_uuid(),gen_random_uuid(),$4)")
+            .bind(source).bind(org).bind(duty).bind(json!({"uid":state})).execute(&pool).await.unwrap();
+        bindings.push((source, released));
+    }
+
     // ---- The upgrade ----
     store
         .migrate()
@@ -407,6 +450,17 @@ async fn upgrade(url: String) {
     assert!(after > BEFORE);
     // Applying it again changes nothing.
     store.migrate().await.expect("migrate again");
+
+    for (source, released) in bindings {
+        let actual: bool = sqlx::query_scalar(
+            "SELECT released_at IS NOT NULL FROM deployment_duties WHERE source_id=$1",
+        )
+        .bind(source)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(actual, released);
+    }
 
     // Version 1 records were not rewritten or copied, and runs keep what was frozen.
     assert_eq!(snapshot("github_write_receipts").await, receipts_before);

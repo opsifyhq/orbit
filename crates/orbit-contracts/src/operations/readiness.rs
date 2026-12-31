@@ -89,6 +89,10 @@ impl Target {
             || r.group != "apps"
             || source.is_nil()
             || connection.is_nil()
+            || !spec.actions.iter().any(|a| {
+                a.capability == "kubernetes.deployments.get"
+                    && a.effect == orbit_domain::CapabilityEffect::Read
+            })
             || spec.actions.iter().any(|a| a.approval_required)
         {
             return None;

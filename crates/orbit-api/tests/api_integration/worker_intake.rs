@@ -323,3 +323,99 @@ async fn incident_review_fences_competing_operators_and_requires_new_observation
         .iter()
         .any(|r| r["sourceId"] == json!(source) && r["id"] != id && r["phase"] == "reopened"));
 }
+
+#[tokio::test]
+async fn incident_review_paginates_latest_first_without_changing_legacy_cursors() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let pool = app.store.pool();
+    let source = app
+        .store
+        .create_intake_source(app.org_id, None, &shapes::kubernetes())
+        .await
+        .unwrap();
+    // Equal timestamps force the second page to use the ID tie-breaker.
+    sqlx::query(
+        "INSERT INTO intake_records(source_id,key,present,attention,payload)
+                 SELECT $1,i::text,true,true,'{}' FROM generate_series(1,101)i",
+    )
+    .bind(source)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO intake_openings(source_id,key,occurrence)
+                 SELECT source_id,key,1 FROM intake_records WHERE source_id=$1",
+    )
+    .bind(source)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut ids: Vec<Uuid> = sqlx::query_scalar("INSERT INTO incidents(org_id,source_id,key,occurrence)
+                 SELECT $1,source_id,key,occurrence FROM intake_openings WHERE source_id=$2 RETURNING id")
+        .bind(app.org_id).bind(source).fetch_all(pool).await.unwrap();
+    ids.sort_unstable();
+    sqlx::query("INSERT INTO incident_transitions(incident_id,version,recorded_at,observed_sequence,phase,severity)
+                 SELECT id,1,now(),1,'open','warning' FROM incidents WHERE source_id=$1")
+        .bind(source).execute(pool).await.unwrap();
+    let newest = ids[100];
+    let owner = owner_user(&app).await;
+    sqlx::query("INSERT INTO incident_transitions(incident_id,version,owner_id,observed_sequence,phase,severity)
+                 SELECT $1,i,$2,1,'investigating','critical' FROM generate_series(2,101)i")
+        .bind(newest).bind(owner.id).execute(pool).await.unwrap();
+
+    let list = "/api/v1/incidents";
+    let history = format!("{list}/{newest}/history");
+    let read = |url: String| send(&app.router, get(&url));
+    let (status, page) = read(format!("{list}?recent=true")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page.as_array().unwrap().len(), 100);
+    assert_eq!(page[0]["id"], json!(newest));
+    assert_eq!(page[0]["severity"], "critical");
+    assert_eq!(page[99]["id"], json!(ids[1]));
+    let time = page[99]["recordedAt"].as_str().unwrap();
+    let (status, last) = read(format!(
+        "{list}?recent=true&beforeTime={time}&beforeId={}",
+        ids[1]
+    ))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{last}");
+    assert_eq!(last.as_array().unwrap().len(), 1);
+    assert_eq!(last[0]["id"], json!(ids[0]));
+    assert_eq!(
+        read(format!("{list}?after={}", ids[99])).await.1[0]["id"],
+        json!(newest)
+    );
+    assert_eq!(
+        read(format!("{history}?recent=true")).await.1[0]["version"],
+        101
+    );
+    assert_eq!(
+        read(format!("{history}?recent=true&before=2")).await.1[0]["version"],
+        1
+    );
+    assert_eq!(read(format!("{history}?after=1")).await.1[0]["version"], 2);
+    for url in [
+        format!("{list}?recent=true&beforeId={newest}"),
+        format!("{list}?recent=true&after={newest}"),
+        format!("{history}?recent=true&after=1"),
+        format!("{history}?recent=true&before=0"),
+        format!("{history}?before=2"),
+    ] {
+        assert_eq!(read(url.clone()).await.0, StatusCode::BAD_REQUEST, "{url}");
+    }
+    let other = test_app(true).await.unwrap();
+    assert_eq!(
+        send(&other.router, get(&format!("{list}?recent=true")))
+            .await
+            .1,
+        json!([])
+    );
+    assert_eq!(
+        send(&other.router, get(&format!("{history}?recent=true")))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}

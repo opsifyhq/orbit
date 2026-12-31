@@ -159,8 +159,9 @@ export function useMe(enabled = true) {
   });
 }
 
-export function useDashboardCounters() {
+export function useDashboardCounters(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: queryKeys.dashboardCounters,
     queryFn: async () => unwrap(await api.GET("/api/v1/dashboard/counters")),
     // The sidebar badge and the Overview banner for a waiting approval come from here;
@@ -586,8 +587,9 @@ export function useApiTokens() {
   });
 }
 
-export function useWorkers({ refetchInterval = 10_000 }: { refetchInterval?: number } = {}) {
+export function useWorkers({ refetchInterval = 10_000, enabled = true }: { refetchInterval?: number; enabled?: boolean } = {}) {
   return useQuery<WorkerView[]>({
+    enabled,
     queryKey: queryKeys.workers,
     queryFn: async () =>
       (unwrap(await api.GET("/api/v1/workers", { params: { query: { limit: 500 } } }))).items,

@@ -2,21 +2,22 @@
 
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useParams } from "next/navigation";
-import { RoleGate } from "@/components/role-gate";
+import { IncidentReviewGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { api } from "@/lib/api";
+import { recentTransitions } from "@/lib/incident-pages";
 import { unwrap } from "@/lib/queries";
 import { formatDateTime } from "@/lib/utils";
 
 export default function IncidentPage() {
   const { id } = useParams<{ id: string }>();
   return (
-    <RoleGate permission="audit:read" action="review incidents">
+    <IncidentReviewGate>
       <Incident id={id} />
-    </RoleGate>
+    </IncidentReviewGate>
   );
 }
 
@@ -32,10 +33,10 @@ function Incident({ id }: { id: string }) {
   });
   const history = useInfiniteQuery({
     queryKey: ["incidents", id, "history"],
-    initialPageParam: 0,
-    queryFn: async ({ pageParam }) => unwrap(await api.GET("/api/v1/incidents/{id}/history", {
-      params: { path: { id }, query: { after: pageParam } },
-    })),
+    initialPageParam: undefined as number | undefined,
+    queryFn: async ({ pageParam }) => recentTransitions(unwrap(await api.GET("/api/v1/incidents/{id}/history", {
+      params: { path: { id }, query: { recent: true, before: pageParam } },
+    })), pageParam),
     getNextPageParam: (page) => page.length === 100 ? page.at(-1)?.version : undefined,
     refetchInterval: 15_000,
   });
@@ -65,7 +66,7 @@ function Incident({ id }: { id: string }) {
             <pre className="mt-2 whitespace-pre-wrap break-all rounded-lg bg-muted p-3">{JSON.stringify({ declaredBuild: item.declaredBuild, evidence: item.evidence }, null, 2)}</pre>
           </details>
         </article>}
-      <h2 className="font-semibold">Incident history</h2>
+      <h2 className="font-semibold">Incident history · newest first</h2>
       {history.isError ? <LoadError title="Could not load history" query={history} /> :
         history.isPending ? <p role="status">Loading history…</p> :
         <ol className="space-y-3">
@@ -76,7 +77,7 @@ function Incident({ id }: { id: string }) {
             </li>
           ))}
         </ol>}
-      {history.hasNextPage && <Button variant="outline" disabled={history.isFetchingNextPage} onClick={() => history.fetchNextPage()}>Load more history</Button>}
+      {history.hasNextPage && <Button variant="outline" disabled={history.isFetchingNextPage} onClick={() => history.fetchNextPage()}>Load older history</Button>}
     </div>
   );
 }

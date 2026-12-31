@@ -66,3 +66,16 @@ impl ReviewIncident {
         }
     }
 }
+
+/// Default traversal remains stable by identity. Operator review sorts by
+/// the most recent transition, with the incident ID breaking timestamp ties.
+pub enum IncidentPage {
+    After(Option<Uuid>),
+    Recent(Option<(chrono::DateTime<chrono::Utc>, Uuid)>),
+}
+
+/// History is ordered by version even if the wall clock changes.
+pub enum HistoryPage {
+    After(i64),
+    Recent(Option<i64>),
+}
