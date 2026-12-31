@@ -135,8 +135,8 @@ A valid contract alone does not establish worker isolation or enable dispatch.
 | Identity | Allowed access | Refuse or disable when |
 | --- | --- | --- |
 | Launcher | Only the configured worker lifecycle permissions | A workload would inherit launcher credentials |
-| Observer | List and watch Deployments, pods and warning events in scope. Read ReplicaSets if resolving ownership | Access is denied, the cursor is stale or ownership cannot be established |
-| Investigator | Get the named Deployment, list and get pods, list events, optionally get pods/log | No isolated reader, wildcard namespace or ambient kubeconfig |
+| Observer | Get only the named Deployment | Access is denied, the cursor is stale or ownership cannot be established |
+| Investigator | Get the named Deployment, list and get pods, list ReplicaSets and events, get pods/log | No isolated reader, wildcard namespace or ambient kubeconfig |
 | Recovery | No credential in this path | Always disabled during diagnosis |
 
 Use a dedicated worker setup without a mounted service-account token,
@@ -329,11 +329,20 @@ If resources are missing, review the connection scope with its owner.
 These checks cover saved configuration only. Verify the service account's
 actual reads separately.
 
-Configure the observer settings with a `diagnosis` object
+Keep `tokenFile` scoped to the named Deployment. Set a separate top-level
+`investigatorTokenFile` for the investigator account and configure a `diagnosis` object
 containing `revision` (40 hex characters) and `imageDigest` (`sha256:` and
 64 hex characters). These are declarations. Verify the running worker
 independently when qualifying a deployment. Leave the field absent for
 observation alone.
+
+**Upgrade:** Before restarting a worker configured for diagnosis, add
+`investigatorTokenFile`. Without that setting the new worker refuses to start.
+An unreadable, empty or identical investigator token blocks new diagnostic claims
+while observation continues. The worker reloads tokens before each attempt.
+Different token strings can still represent the same principal. Verify both
+identities and their effective permissions independently. Both mounts are
+readable by this deterministic process. This does not isolate a general harness.
 
 One open incident permits one diagnostic run. A worker has 30 seconds per
 attempt and at most the duty's attempt budget, capped at three within 180
