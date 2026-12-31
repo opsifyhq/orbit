@@ -4861,23 +4861,22 @@ async fn owner_loss_during_agent_and_team_runs_stops_work_without_retry() {
     drain(&app).await;
 }
 
-/// Simulate a gap longer than the heartbeat threshold without relying on wall time.
-/// A delayed success must never turn failed work into an acknowledged report.
-#[tokio::test]
-async fn lost_owner_cannot_finish_work_or_keep_a_decision_alive() {
-    let Some(app) = delivery_app().await else {
-        return;
-    };
-    let _guard = guard().lock().await;
-    let hook = start_hook().await;
-    make_output(&app, &hook, "webhook").await;
-    let duty = admitted(&app, "Readiness check", 1).await;
+struct PendingRead {
+    duty: Duty,
+    execution: Uuid,
+    approval: Uuid,
+    token: String,
+    worker_id: String,
+}
+
+async fn pending_read(app: &TestApp) -> PendingRead {
+    let duty = admitted(app, "Readiness check", 1).await;
     let (a, b) = tokio::join!(tick(&app.state), tick(&app.state));
     a.unwrap();
     b.unwrap();
-    let (token, worker_id) = worker(&app, "reader").await;
-    let execution = claim_as(&app, &token, &worker_id).await.unwrap();
-    assert_eq!(runs_of(&app, duty.agent).await[0].0, execution);
+    let (token, worker_id) = worker(app, "reader").await;
+    let execution = claim_as(app, &token, &worker_id).await.unwrap();
+    assert_eq!(runs_of(app, duty.agent).await[0].0, execution);
     let base = format!("/api/v1/worker/executions/{execution}");
     let post =
         |path: &str, body| worker_request("POST", &format!("{base}/{path}"), &token, Some(body));
@@ -4895,6 +4894,46 @@ async fn lost_owner_cannot_finish_work_or_keep_a_decision_alive() {
         )
         .await
         .unwrap();
+    PendingRead {
+        duty,
+        execution,
+        approval: approval.id,
+        token,
+        worker_id,
+    }
+}
+
+async fn heartbeat_read(app: &TestApp, token: &str, worker_id: &str, execution: Uuid) {
+    let beat = json!({
+        "workerId": worker_id, "harnesses": ["mock"], "target":"local",
+        "bootId": Uuid::now_v7(), "startedAt": chrono::Utc::now()-chrono::Duration::minutes(2),
+        "activeExecutionIds": [execution]
+    });
+    let (status, _) = send(
+        &app.router,
+        worker_request("POST", "/api/v1/worker/heartbeat", token, Some(beat)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+/// Simulate a gap longer than the heartbeat threshold without relying on wall time.
+/// A delayed success must never turn failed work into an acknowledged report.
+#[tokio::test]
+async fn lost_owner_cannot_finish_work_or_keep_a_decision_alive() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let PendingRead {
+        duty,
+        execution,
+        approval,
+        token,
+        worker_id,
+    } = pending_read(&app).await;
     let reap = || app.store.reap_orphaned_executions_for_org(app.org_id, 90);
     assert!(reap().await.unwrap().is_empty());
     sqlx::query("UPDATE executions SET started_at = now() - interval '100 seconds' WHERE id = $1")
@@ -4903,21 +4942,14 @@ async fn lost_owner_cannot_finish_work_or_keep_a_decision_alive() {
         .await
         .unwrap();
     // The run's age alone cannot invalidate its decision. Reconnect in time.
-    let beat = json!({
-        "workerId": worker_id, "harnesses": ["mock"], "target":"local",
-        "bootId": Uuid::now_v7(), "startedAt": chrono::Utc::now()-chrono::Duration::minutes(2),
-        "activeExecutionIds": [execution]
-    });
-    let (status, _) = send(
-        &app.router,
-        worker_request("POST", "/api/v1/worker/heartbeat", &token, Some(beat)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    heartbeat_read(&app, &token, &worker_id, execution).await;
     assert!(reap().await.unwrap().is_empty());
+    let base = format!("/api/v1/worker/executions/{execution}");
+    let post =
+        |path: &str, body| worker_request("POST", &format!("{base}/{path}"), &token, Some(body));
     let decision = || {
         sqlx::query_scalar::<_, String>("SELECT status FROM approvals WHERE id = $1")
-            .bind(approval.id)
+            .bind(approval)
             .fetch_one(app.store.pool())
     };
     assert_eq!(decision().await.unwrap(), "pending");
@@ -4948,4 +4980,78 @@ async fn lost_owner_cannot_finish_work_or_keep_a_decision_alive() {
     assert_eq!(only_work(&app, &duty).await["outcome"], "failed");
     drain(&app).await;
     assert_eq!(hook.count(), 0);
+}
+
+// These two processes share only the disposable database. Do not retain tokens
+// or inject timestamps to make the heartbeat expire.
+#[tokio::test]
+#[ignore = "scripts/test-decision-restart.sh --worker-loss"]
+async fn seed_interrupted_read() {
+    let app = delivery_app().await.expect("disposable database");
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let read = pending_read(&app).await;
+    heartbeat_read(&app, &read.token, &read.worker_id, read.execution).await;
+    let queued = admitted(&app, "Queued check", 1).await;
+    tick(&app.state).await.unwrap();
+    let runs = runs_of(&app, queued.agent).await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "queued");
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-decision-restart.sh --worker-loss"]
+async fn recover_interrupted_read() {
+    let org: Uuid = std::env::var("ORBIT_TEST_RESTART_ORG")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let app = delivery_app().await.expect("disposable database");
+    let pool = app.store.pool();
+    let (approval, execution): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT a.id, e.id FROM approvals a JOIN executions e ON e.id=a.execution_id
+         JOIN worker_heartbeats h ON e.worker_id=h.worker_id
+         WHERE a.org_id=$1 AND a.status='pending' AND a.expires_at > now()
+         AND h.last_heartbeat_at < now() - interval '90 seconds'",
+    )
+    .bind(org)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let queued: Uuid =
+        sqlx::query_scalar("SELECT id FROM executions WHERE org_id=$1 AND status='queued'")
+            .bind(org)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let reap = || app.store.reap_orphaned_executions_for_org(org, 90);
+    let (a, b) = tokio::join!(reap(), reap());
+    let ended = a.unwrap().into_iter().chain(b.unwrap()).collect::<Vec<_>>();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].id, execution);
+    assert_eq!(ended[0].error.as_ref().unwrap()["code"], "worker_lost");
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM approvals WHERE id=$1")
+            .bind(approval)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "expired"
+    );
+    let (a, b) = tokio::join!(tick(&app.state), tick(&app.state));
+    a.unwrap();
+    b.unwrap();
+    let rows: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id,status FROM executions WHERE org_id=$1 ORDER BY status")
+            .bind(org)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (execution, "failed".to_owned()),
+            (queued, "queued".to_owned())
+        ]
+    );
 }
