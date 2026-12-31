@@ -5168,6 +5168,7 @@ export interface components {
             digest: string;
             evidence: unknown;
             observation: unknown;
+            provenanceVerified: boolean;
             /** Format: uuid */
             receiptId: string;
             /** Format: uuid */

@@ -1084,6 +1084,43 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         send(&app.router, submit(different)).await.0,
         StatusCode::CONFLICT
     );
+    assert_eq!(receipt["provenanceVerified"], true);
+    for column in ["recipient_id", "digest"] {
+        let (sql, restore) = match column {
+            "recipient_id" => (
+                "UPDATE deployment_inbox SET recipient_id=gen_random_uuid() WHERE incident_id=$1",
+                "UPDATE deployment_inbox SET recipient_id=$2::text::uuid WHERE incident_id=$1",
+            ),
+            _ => (
+                "UPDATE deployment_inbox SET digest='damaged' WHERE incident_id=$1",
+                "UPDATE deployment_inbox SET digest=$2 WHERE incident_id=$1",
+            ),
+        };
+        sqlx::query(sql)
+            .bind(run.incident)
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            send(&app.router, auth_get(&receipt_path, &token)).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            send(&app.router, submit(delivery.clone())).await.0,
+            StatusCode::CONFLICT
+        );
+        let original = if column == "recipient_id" {
+            "recipientId"
+        } else {
+            "digest"
+        };
+        sqlx::query(restore)
+            .bind(run.incident)
+            .bind(receipt[original].as_str().unwrap())
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    }
     assert_eq!(send(&app.router, submit(delivery)).await.1, a);
     assert_eq!(receipt["collector"], "readiness.v1");
     assert_eq!(receipt["report"], json!(report));

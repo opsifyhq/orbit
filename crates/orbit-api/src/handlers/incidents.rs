@@ -174,6 +174,7 @@ pub struct DiagnosisReceipt {
     pub recipient_id: Uuid,
     pub accepted_at: chrono::DateTime<chrono::Utc>,
     pub digest: String,
+    pub provenance_verified: bool,
     pub evidence: serde_json::Value,
     pub report: orbit_contracts::artifact::Report,
 }

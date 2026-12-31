@@ -20374,6 +20374,7 @@
           "recipientId",
           "acceptedAt",
           "digest",
+          "provenanceVerified",
           "evidence",
           "report"
         ],
@@ -20395,6 +20396,9 @@
           },
           "evidence": {},
           "observation": {},
+          "provenanceVerified": {
+            "type": "boolean"
+          },
           "receiptId": {
             "type": "string",
             "format": "uuid"

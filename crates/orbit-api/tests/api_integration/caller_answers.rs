@@ -811,6 +811,7 @@ async fn incidents_are_for_owners_and_admins() {
     for request in [
         auth_get(list, auditor),
         auth_get(&history, auditor),
+        auth_get(&format!("{list}/{}/report", Uuid::now_v7()), auditor),
         auth_post(&history, auditor, review),
     ] {
         let (status, body) = send(&app.router, request).await;
