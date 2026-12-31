@@ -250,6 +250,12 @@ execution cancellation while active runs finish. After
 it interrupts remaining runs and reports `worker_shutdown` for unfinished
 work. Single-execution Jobs still interrupt immediately on termination.
 
+Waiting for approval uses the same drain budget. If the deadline expires,
+the worker stops the harness and its children without consuming the pending
+decision. An explicit cancellation still interrupts the wait immediately.
+Run `cargo test -p orbit-worker --test drain` to exercise both paths with a
+scripted CLI and a loopback API.
+
 Allow more than drain time plus `ORBIT_WORKER_SHUTDOWN_GRACE_SECONDS`
 (default 15) plus four seconds for final reporting and deregistration.
 The defaults budget 27 seconds within a 30-second Kubernetes grace period.
