@@ -93,6 +93,13 @@ impl Store {
         let (mut progress,spec,resources):(Value,Value,Value)=sqlx::query_as("SELECT jsonb_build_object(
             'responsibility',d.responsibility_id,'version',d.version,'sequence',s.sequence,
             'active',EXISTS(SELECT FROM active_deployment_duties a WHERE a.source_id=s.id),
+            'checkpoint',jsonb_build_object(
+                'sourceVersion',s.version,'sequence',s.sequence,'hasPosition',s.position IS NOT NULL,
+                'dutyState',duty.state,'sourcePaused',s.paused_at IS NOT NULL,
+                'leaseUntil',s.lease_until,'caughtUpAt',s.caught_up_at,'resumedAt',s.resumed_at,
+                'lastGapAt',(SELECT max(recorded_at) FROM intake_gaps WHERE source_id=s.id),
+                'rejections',(SELECT count(*) FROM intake_rejections WHERE source_id=s.id),
+                'lastRejectionAt',(SELECT max(rejected_at) FROM intake_rejections WHERE source_id=s.id)),
             'lastSample',s.last_admitted_at,'lastFailure',d.last_fault,'failureAt',d.fault_at,
             'stale',(s.paused_at IS NOT NULL OR s.lease_until IS NULL OR s.lease_until<=now() OR s.last_admitted_at IS NULL
                 OR s.last_admitted_at<now()-interval '10 seconds' OR greatest(d.fault_at,s.resumed_at,duty.updated_at)>=s.last_admitted_at),
@@ -107,6 +114,11 @@ impl Store {
             LEFT JOIN connections c ON c.id=d.connection_id AND c.org_id=d.org_id
             WHERE s.org_id=$1 AND s.id=$2")
         .bind(org).bind(source).fetch_optional(&self.pool).await?.ok_or_else(||StoreError::NotFound("deployment duty".into()))?;
+        // A retired or superseded source cannot establish current health
+        // even while its final lease and sample are within their time limits.
+        if progress["active"] != true {
+            progress["stale"] = json!(true);
+        }
         // These are static prerequisites, not proof a worker or its live RBAC is ready.
         // Return only known resource names, never the connection or version itself.
         let missing: Vec<_> = RESOURCES

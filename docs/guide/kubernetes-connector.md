@@ -293,6 +293,12 @@ value in angle brackets.
 - `GET /api/v1/incidents/deployments/{source}` shows the last reading, whether it is stale,
   gaps, the last failure and the latest 50 openings. It needs `audit:read` and the Owner or
   Admin role. `/api/v1/incidents/{id}/history` follows one incident.
+  Inspect `checkpoint` for the source version, admitted sequence, position presence,
+  duty state, source pause, lease expiry, last catch-up, source resume, last gap
+  and rejection count and time. A pause preserves the position. Compare sequences
+  only within a source. The raw cursor stays private. A catch-up time records the
+  reader's last confirmation and cannot prove that the current sample is fresh.
+  Check `active` and `stale` before relying on a reading.
 - **Pause** and **resume** the responsibility (`POST …/pause`, `…/resume`) to stop and start
   the readings.
 - In an incident a person can take ownership, raise the severity to critical and resolve it.

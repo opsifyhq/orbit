@@ -771,6 +771,7 @@ async fn deployment_binding_reserves_only_the_current_non_retired_version() {
             .await
             .unwrap();
         assert_eq!(progress["active"], false);
+        assert_eq!(progress["stale"], true);
         assert_eq!(progress["version"], 1);
     }
     // Replacement frees the old UID. Retirement frees the new UID, even for
@@ -992,12 +993,30 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
     // A quick duty pause cannot revive the previous sample or an in-flight
     // attempt, even if a fresh sample names the same Deployment generation.
     assert_eq!(act(&app, &token, id, "pause").await.0, StatusCode::OK);
+    let (status, paused) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/incidents/deployments/{source}"), &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let checkpoint = &paused["checkpoint"];
+    assert_eq!(checkpoint["dutyState"], "paused");
+    assert_eq!(checkpoint["sourcePaused"], false);
+    assert_eq!(checkpoint["sourceVersion"], 1);
+    assert_eq!(checkpoint["sequence"], 2);
+    assert_eq!(checkpoint["hasPosition"], true);
+    assert!(checkpoint.get("position").is_none());
+    assert!(checkpoint.get("holder").is_none());
+    assert!(checkpoint["leaseUntil"].is_string());
+    assert_eq!(paused["stale"], true);
     assert_eq!(act(&app, &token, id, "resume").await.0, StatusCode::OK);
     let progress = app
         .store
         .deployment_progress(app.org_id, source)
         .await
         .unwrap();
+    assert_eq!(progress["checkpoint"]["sequence"], checkpoint["sequence"]);
+    assert_eq!(progress["checkpoint"]["dutyState"], "active");
     assert_eq!(progress["stale"], true);
     assert_eq!(
         send(&app.router, submit(delivery.clone())).await.0,
@@ -1193,6 +1212,9 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
             .unwrap();
         assert_eq!(progress["stale"], true);
         assert_eq!(progress["lastFailure"], "denied");
+        assert_eq!(progress["checkpoint"]["sourcePaused"], paused);
+        assert_eq!(progress["checkpoint"]["sequence"], 3);
+        assert!(!progress.to_string().contains(&operator.reason));
     }
     sqlx::query("UPDATE intake_sources SET resumed_at=now()-interval '1 minute' WHERE id=$1")
         .bind(source)
