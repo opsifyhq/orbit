@@ -296,7 +296,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: TruffleHog
-        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47 # v3.101.0
         with:
           path: ./
           # A tag push lists no commits, and the action then scans nothing. With a head it
@@ -827,7 +827,7 @@ jobs:
           chmod +x orbit-worker-linux-${{ matrix.arch }}
 
       - name: Upload to release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: orbit-worker-linux-${{ matrix.arch }}
           generate_release_notes: true
@@ -859,6 +859,6 @@ jobs:
           helm package deploy/helm/orbit --destination dist
 
       - name: Attach chart to release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: dist/*.tgz
