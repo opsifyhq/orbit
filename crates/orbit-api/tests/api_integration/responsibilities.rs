@@ -1222,4 +1222,45 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         .await
         .unwrap();
     assert_eq!(resolve().await.unwrap(), 4);
+
+    // Advance the clock by aging the previous health sample and the new
+    // failure window. Two replicas see the same sustained recurrence.
+    let now = chrono::Utc::now().timestamp();
+    sqlx::query("UPDATE intake_records SET payload=jsonb_set(payload::jsonb,'{window,at}',to_jsonb($2::bigint))::json WHERE source_id=$1")
+        .bind(source).bind(now-6).execute(app.store.pool()).await.unwrap();
+    let recurrence = |after, at, since| {
+        let mut batch = sample(next.generation, after, at, since, "shop");
+        let Record::State { revision, .. } = &mut batch.records[0] else {
+            unreachable!()
+        };
+        *revision = Revision::Opaque {
+            value: format!("repeat-{at}"),
+        };
+        batch
+    };
+    assert!(api
+        .admit(recurrence(3, now - 5, now - 5))
+        .await
+        .unwrap()
+        .durable());
+    sqlx::query("UPDATE intake_records SET payload=jsonb_set(payload::jsonb,'{window,since}',to_jsonb($2::bigint))::json WHERE source_id=$1")
+        .bind(source).bind(now-30).execute(app.store.pool()).await.unwrap();
+    let repeated = recurrence(4, now, now - 30);
+    let (a, b) = tokio::join!(api.admit(repeated.clone()), api.admit(repeated));
+    assert!(a.unwrap().durable() && b.unwrap().durable());
+    let progress = app
+        .store
+        .deployment_progress(app.org_id, source)
+        .await
+        .unwrap();
+    let history = progress["history"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["occurrence"], 2);
+    assert_eq!(history[0]["previous_incident_id"], json!(run.incident));
+    assert_eq!(history[0]["reason"], "cooldown");
+    assert_eq!(history[0]["attempts"], 0);
+    assert_eq!(history[1]["previous_incident_id"], Value::Null);
+    let (status, answer) = send(&app.router, claim_request()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, Value::Null);
 }

@@ -105,7 +105,10 @@ impl Store {
                 OR s.last_admitted_at<now()-interval '10 seconds' OR greatest(d.fault_at,s.resumed_at,duty.updated_at)>=s.last_admitted_at),
             'gaps',(SELECT count(*) FROM intake_gaps WHERE source_id=s.id),
             'history',coalesce((SELECT jsonb_agg(x) FROM (SELECT incident_id,owner_id,reason,deadline,attempts,admitted_at,
-                (SELECT i.occurrence FROM incidents i WHERE i.id=incident_id) AS occurrence
+                (SELECT i.occurrence FROM incidents i WHERE i.id=incident_id) AS occurrence,
+                (SELECT prior.id FROM incidents i JOIN incidents prior
+                    ON prior.org_id=i.org_id AND prior.source_id=i.source_id AND prior.key=i.key
+                    AND prior.occurrence=i.occurrence-1 WHERE i.id=incident_id) AS previous_incident_id
             FROM deployment_investigations WHERE source_id=s.id ORDER BY admitted_at DESC LIMIT 50)x),'[]'))
             ,v.spec,coalesce(c.config->'allowedResources','[]'::jsonb)
             FROM deployment_duties d JOIN intake_sources s ON s.id=d.source_id
