@@ -900,6 +900,9 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
             .unwrap(),
         Admitted::Fenced { .. }
     ));
+    // Dispatch, retry and delivery have to work from PostgreSQL alone.
+    app.bus_healthy
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     let alert = sample(next.generation, 1, now, now - 30, "shop");
     let (a, b) = tokio::join!(api.admit(alert.clone()), api.admit(alert));
     assert!(a.unwrap().durable() && b.unwrap().durable());
@@ -1009,16 +1012,45 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
         send(&app.router, submit(delivery.clone())).await.0,
         StatusCode::CONFLICT
     );
-    // Move the interruption behind the attempt for the accepted-delivery control.
-    sqlx::query("UPDATE responsibilities SET updated_at=now()-interval '1 minute' WHERE id=$1")
-        .bind(id)
-        .execute(app.store.pool())
-        .await
-        .unwrap();
+    // Keep the pause intact. Only the retry timer advances. The old
+    // worker must never get a receipt, even if it races its successor.
+    assert_eq!(send(&app.router, claim_request()).await.1, Value::Null);
+    sqlx::query(
+        "UPDATE deployment_attempts SET started_at=now()-interval '31 seconds' WHERE id=$1",
+    )
+    .bind(run.attempt)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
     let ((sa, a), (sb, b)) = tokio::join!(
+        send(&app.router, claim_request()),
+        send(&app.router, claim_request())
+    );
+    assert_eq!((sa, sb), (StatusCode::OK, StatusCode::OK));
+    assert_ne!(a.is_null(), b.is_null());
+    let retry: Attempt = serde_json::from_value(if a.is_null() { b } else { a }).unwrap();
+    assert_eq!(retry.incident, run.incident);
+    assert_ne!(retry.attempt, run.attempt);
+    let previous = delivery;
+    let report = evidence.report(&retry).unwrap();
+    let delivery = json!({"generation":next.generation,"attempt":retry.attempt,"evidence":evidence,"report":report});
+    let ((stale_status, _), (sa, a), (sb, b)) = tokio::join!(
+        send(&app.router, submit(previous)),
         send(&app.router, submit(delivery.clone())),
         send(&app.router, submit(delivery.clone()))
     );
+    assert_eq!(stale_status, StatusCode::CONFLICT);
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM deployment_attempts WHERE incident_id=$1),
+        (SELECT count(*) FROM deployment_reports WHERE incident_id=$1 AND attempt_id=$2),
+        (SELECT count(*) FROM deployment_inbox WHERE incident_id=$1)",
+    )
+    .bind(run.incident)
+    .bind(retry.attempt)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, 1, 1));
     assert_eq!(sa, StatusCode::OK, "{a}");
     assert_eq!(sb, StatusCode::OK, "{b}");
     assert_eq!(a, b);

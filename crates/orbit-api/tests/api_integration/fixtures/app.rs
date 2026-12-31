@@ -15,12 +15,14 @@ impl orbit_events::EventBus for SwitchableBus {
         "memory"
     }
     async fn publish(&self, event: orbit_contracts::OrbitEvent) -> Result<(), EventBusError> {
+        self.health().await?;
         self.inner.publish(event).await
     }
     async fn subscribe(
         &self,
         filter: orbit_contracts::SubjectFilter,
     ) -> Result<orbit_events::EventStream, EventBusError> {
+        self.health().await?;
         self.inner.subscribe(filter).await
     }
     async fn health(&self) -> Result<(), EventBusError> {
