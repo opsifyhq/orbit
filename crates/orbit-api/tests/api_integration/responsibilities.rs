@@ -1327,3 +1327,124 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer, Value::Null);
 }
+
+/// Process-level read-only drill. The test owns a loopback API, synthetic
+/// HTTPS resource server, disposable PostgreSQL and a worker with no harness.
+#[tokio::test]
+#[ignore = "scripts/incident/test-observer.py"]
+async fn observer_delivers_one_partial_report_without_manual_dispatch() {
+    use orbit_contracts::operations::investigation::RESOURCES;
+    use std::{path::PathBuf, process::Stdio, time::Duration};
+    let root = PathBuf::from(std::env::var_os("ORBIT_OBSERVER_TEST_DIR").unwrap());
+    let port: u16 = std::env::var("ORBIT_OBSERVER_TEST_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let server = format!("https://127.0.0.1:{port}");
+    let app = test_app_allowing_loopback().await.unwrap();
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "observe").await;
+    let source = Uuid::now_v7();
+    let profile = d2_profile(&app, "reader").await;
+    let mut spec = deployment_spec(&app, owner.id, source).await;
+    let connection: Uuid = serde_json::from_value(spec["connections"][0].clone()).unwrap();
+    spec["subjects"][0]["resource"]["cluster"]["server"] = json!(server);
+    let uid = spec["subjects"][0]["resource"]["uid"].clone();
+    let config = json!({"apiServer":server,"namespaces":["shop"],"allowedResources":RESOURCES});
+    app.store
+        .update_connection(app.org_id, connection, None, Some(&config), None, None)
+        .await
+        .unwrap();
+    let (status, created) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let path = format!(
+        "/api/v1/responsibilities/{}/observe-deployment",
+        id_of(&created)
+    );
+    assert_eq!(
+        send(
+            &app.router,
+            auth_post(&path, &token, json!({"version":1,"profileId":profile}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let issued = orbit_security::issue_worker_token();
+    app.store
+        .create_worker_token(
+            app.org_id,
+            Some(profile),
+            "observer",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app.router.clone();
+    let api = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let config = json!({"source":source,"tokenFile":root.join("observer"),"investigatorTokenFile":root.join("investigator"),
+        "watch":true,"caFile":root.join("ca.pem"),"target":{"server":server,"connection":connection,"namespace":"shop","name":"checkout","uid":uid},
+        "diagnosis":{"revision":"1".repeat(40),"imageDigest":format!("sha256:{}","2".repeat(64))}});
+    let settings = root.join("settings.json");
+    std::fs::write(&settings, serde_json::to_vec(&config).unwrap()).unwrap();
+    let mut worker = tokio::process::Command::new(root.join("worker"))
+        .env_clear()
+        .current_dir(&root)
+        .env("ORBIT_WORKER_TOKEN", issued.token)
+        .env("ORBIT_WORKER_ID", "fixture-reader")
+        .env("ORBIT_API_URL", format!("http://{addr}"))
+        .env("ORBIT_OUTBOUND_ALLOWED_HOSTS", "127.0.0.1")
+        .env("ORBIT_DEPLOYMENT_SETTINGS", settings)
+        .arg("observe-deployment")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut confirmed = None;
+    for _ in 0..85 {
+        assert!(worker.try_wait().unwrap().is_none(), "worker exited early");
+        let incident:Option<Uuid>=sqlx::query_scalar(
+            "SELECT i.id FROM incidents i JOIN deployment_inbox b ON b.incident_id=i.id WHERE i.source_id=$1")
+            .bind(source).fetch_optional(app.store.pool()).await.unwrap();
+        if let Some(id) = incident {
+            confirmed = Some(app.store.diagnosis_receipt(app.org_id, id).await.unwrap());
+            break;
+        }
+        let progress = app
+            .store
+            .deployment_progress(app.org_id, source)
+            .await
+            .unwrap();
+        assert_eq!(progress["lastFailure"], Value::Null);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let receipt = confirmed.expect("no confirmed receipt");
+    assert_eq!(receipt["targetUid"], uid);
+    assert_eq!(receipt["worker"], "fixture-reader");
+    assert_eq!(receipt["provenanceVerified"], true);
+    assert_eq!(receipt["assessment"]["partial"], true);
+    assert_eq!(receipt["evidence"]["ownedPods"], 0);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    worker.kill().await.unwrap();
+    api.abort();
+    let history = app
+        .store
+        .deployment_progress(app.org_id, source)
+        .await
+        .unwrap();
+    assert_eq!(history["history"].as_array().unwrap().len(), 1);
+    assert_eq!(history["history"][0]["attempts"], 1);
+    assert_eq!(history["gaps"], 1);
+}

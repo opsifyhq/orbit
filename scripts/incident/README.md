@@ -77,3 +77,24 @@ Run `cargo test -p orbit-kubernetes one_readiness` for the HTTP fixture and
 disposable test database for competing admissions, resolution and recurrence.
 These tests drive the reader and store independently. They do not start a
 subscription, dispatch a harness or establish delivery.
+
+## Portable observer and delivery drill
+
+Run `python3 scripts/incident/test-observer.py` from the checkout with Docker,
+Python 3, OpenSSL with `-addext`, and the repository Rust toolchain.
+The script builds the worker, starts a loopback TLS fixture and a new
+PostgreSQL container, then runs the API integration router and the worker
+as separate processes. It ignores inherited database URLs. The temporary
+certificate, credentials and database are removed on exit.
+
+The simulated endpoint expires the first watch cursor and serves a degraded
+Deployment. It requires different tokens for name-scoped observation and
+diagnostic reads and counts unexpected requests. Expect one gap, one incident,
+one attempt and one acknowledged partial report. Empty pod and event lists
+cannot establish the cause. The process uses the fixed collector with synthetic
+build identifiers. This drill does not qualify a live cluster, identity, image,
+agent harness or recovery action.
+
+Run `cargo test -p orbit-worker --bin orbit-worker lost_acknowledgement`
+to drop the response after the full delivery POST. A retry must send the
+same content. A second loss or a refused retry leaves acceptance unknown.
