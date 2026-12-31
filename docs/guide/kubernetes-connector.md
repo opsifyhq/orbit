@@ -399,6 +399,11 @@ and returns `partial` and a list of missing inputs. Complete coverage applies
 only to the sampled container. An accepted partial report remains partial.
 Recovery still requires subsequent healthy observations.
 
+Receipt reads stop when the bound responsibility version’s `retention.historyDays`
+has elapsed since acceptance. The API returns the same result as a missing
+report. The database retains the original records and prevents redelivery.
+This access cutoff does not erase stored content or backups.
+
 During upgrade, old API replicas can only write content digests. Finish the
 API rollout before relying on provenance checks. Historical reports with
 `provenanceVerified: false` have no replayed assessment. Their original

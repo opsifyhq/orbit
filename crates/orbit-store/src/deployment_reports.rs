@@ -188,12 +188,15 @@ async fn load_receipt(
         'receiptId',b.receipt_id,'recipientId',b.recipient_id,'digest',b.digest) AS metadata,b.accepted_at,
         r.evidence,r.report,a.id AS attempt,b.provenance_digest,
         jsonb_build_array(i.org_id,i.occurrence,d.responsibility_id,d.version,d.connection_id,
-            d.target,a.generation,a.worker_token_id,extract(epoch from b.accepted_at)) AS authority
+            d.target,v.digest,a.generation,a.worker_token_id,extract(epoch from b.accepted_at)) AS authority
         FROM incidents i JOIN deployment_reports r ON r.incident_id=i.id
         JOIN deployment_attempts a ON a.id=r.attempt_id AND a.incident_id=i.id
         JOIN deployment_duties d ON d.source_id=i.source_id AND d.org_id=i.org_id
+        JOIN responsibility_versions v ON v.responsibility_id=d.responsibility_id
+            AND v.version=d.version AND v.org_id=d.org_id
         JOIN deployment_inbox b ON b.incident_id=i.id
-        WHERE i.org_id=$1 AND i.id=$2").bind(org).bind(id).fetch_optional(&mut *conn).await?
+        WHERE i.org_id=$1 AND i.id=$2
+          AND b.accepted_at + (v.spec->'retention'->>'historyDays')::int * interval '24 hours' > clock_timestamp()").bind(org).bind(id).fetch_optional(&mut *conn).await?
         .ok_or_else(||StoreError::NotFound("no confirmed report".into()))?;
     if metadata["digest"] != canonical_checksum(&(attempt, &evidence, &report)) {
         return Err(StoreError::Conflict("receipt mismatch".into()));

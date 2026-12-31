@@ -1147,6 +1147,29 @@ async fn a_bound_deployment_opens_one_investigation_across_takeover() {
             .await
             .unwrap();
     }
+    // Expiry hides evidence without removing the receipt or allowing a
+    // second delivery. Restore the exact instant for the restart drill.
+    let accepted: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(receipt["acceptedAt"].clone()).unwrap();
+    let set_time = |at| {
+        sqlx::query("UPDATE deployment_inbox SET accepted_at=$2 WHERE incident_id=$1")
+            .bind(run.incident)
+            .bind(at)
+            .execute(app.store.pool())
+    };
+    set_time(accepted - chrono::Duration::days(366))
+        .await
+        .unwrap();
+    assert_eq!(
+        send(&app.router, auth_get(&receipt_path, &token)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(!send(&app.router, submit(delivery.clone()))
+        .await
+        .0
+        .is_success());
+    assert_eq!(send(&app.router, claim_request()).await.1, Value::Null);
+    set_time(accepted).await.unwrap();
     assert_eq!(send(&app.router, submit(delivery)).await.1, a);
     assert_eq!(receipt["collector"], "readiness.v1");
     assert_eq!(receipt["report"], json!(report));
